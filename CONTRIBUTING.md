@@ -9,7 +9,7 @@ explains where things live. Known gaps are listed in
 
 | For | You need |
 |---|---|
-| Swift packages, server, scripts | Linux or macOS, Docker, Python 3.11+, `ffmpeg` |
+| Swift packages, server, scripts | Linux or macOS, Docker, Python 3.12+, `ffmpeg` |
 | The app itself | a Mac with Xcode 26 and `brew install xcodegen` |
 
 ```sh

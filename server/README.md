@@ -133,6 +133,8 @@ by downloading the file yourself and mounting it:
 ```
 
 Outside Docker: `pip install -e ".[analysis]"` and set `MUSICNN_MODEL_PATH`.
+That needs Python 3.14, the only version the current Essentia wheels exist
+for; the full image is therefore based on it, the slim one on Python 3.15.
 
 **Loudness** is measured by ffmpeg's `ebur128` filter (integrated loudness
 and true peak) with either backend, over the analyzed clip. For exact
@@ -174,6 +176,7 @@ at a time). On a small Jellyfin host, set it to `1` for the first scan.
 | Symptom | Cause / fix |
 |---|---|
 | Container exits immediately, `docker compose logs` shows `ERROR: jellyamp-server is not configured` | A required variable is missing in `.env`; the message says which. |
+| Container exits with `DATABASE_PATH=…: cannot write to …` | The data directory belongs to another user: the container runs as UID 10001 (`chown 10001` a bind mount, or use the named volume of `docker-compose.yml`). |
 | `/info` shows `"lastError": "Jellyfin unreachable: …"` and `tracksTotal: 0` | `JELLYFIN_URL` is not reachable from the container. `localhost` inside the container is the container itself — use `host.docker.internal`, the service name, or the LAN IP. Test: `docker compose exec jellyamp-server python -c "import urllib.request; print(urllib.request.urlopen('$JELLYFIN_URL/System/Info/Public').read())"`. |
 | `"lastError": "Jellyfin unreachable: Jellyfin answered HTTP 401"` | Wrong `JELLYFIN_API_KEY`. |
 | App says the server is unauthorized | The key in the app differs from `SONIC_API_KEY`. |
@@ -190,7 +193,7 @@ at a time). On a small Jellyfin host, set it to `1` for the first scan.
 ## Development
 
 ```sh
-python3 -m venv .venv
+python3 -m venv .venv   # Python 3.12 or newer
 .venv/bin/pip install -e ".[dev]"
 .venv/bin/pytest -q            # DSP tests need ffmpeg on PATH (skipped otherwise)
 .venv/bin/ruff check .

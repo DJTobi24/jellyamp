@@ -19,6 +19,7 @@ update the fixtures, then both implementations.
   | `401` | missing/wrong `X-Api-Key`                                            |
   | `404` | an ID is unknown or not analyzed (yet), or nothing matches a request |
   | `409` | the endpoint's capability is disabled on this server                 |
+  | `413` | the request body is larger than 64 kB                                |
   | `422` | a parameter is missing or out of range (`detail` is a list)          |
   | `502` | an upstream service the endpoint depends on failed (Sonic Sage)      |
 

@@ -106,7 +106,7 @@ Without `Signing.xcconfig` the app still builds for the simulator. Running on
 a device needs your Team ID in that file. Details and the release process:
 [docs/RELEASE.md](docs/RELEASE.md).
 
-**Run the tests (Linux or macOS, needs Docker and Python 3.11+).** Most logic
+**Run the tests (Linux or macOS, needs Docker and Python 3.12+).** Most logic
 lives in three Swift packages that build on Linux.
 
 ```sh

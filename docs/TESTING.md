@@ -8,7 +8,7 @@ lowest layer that can see it.
 |---|---|---|---|---|
 | 1 | Swift package tests | Linux or macOS | `ios/Packages/*/Tests` | every push (`core-linux.yml`) |
 | 2 | Live Jellyfin suite | Docker | `ios/Packages/JellyfinBackend/Tests/JellyfinLiveTests` | every push (`core-linux.yml`, job `jellyfin-live`) |
-| 3 | Companion server tests | Python 3.11 | `server/tests` | pushes touching `server/` (`server.yml`) |
+| 3 | Companion server tests | Python 3.12, 3.14 and 3.15 | `server/tests` | pushes touching `server/` (`server.yml`) |
 | 4 | Audio engine simulation | Docker | `scripts/engine-sim` | by hand |
 | 5 | App unit tests | macOS, simulator | `ios/JellyampTests` | pushes to `claude/**`, PRs (`ios.yml`) |
 | 6 | UI tests | macOS, simulator | `ios/JellyampUITests` | by hand or `[ui-tests]` (`ios-ui-tests.yml`) |
