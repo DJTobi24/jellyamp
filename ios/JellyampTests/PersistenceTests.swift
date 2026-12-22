@@ -266,15 +266,19 @@ final class LibraryCacheTests: XCTestCase {
 
 final class DownloadStoreTests: XCTestCase {
     private var createdFiles: [URL] = []
+    private var usedDemoFolder = false
 
     override func setUp() {
+        // Another test may have left the app in demo mode.
+        usedDemoFolder = DownloadStore.directory.lastPathComponent == "DemoDownloads"
+        DownloadStore.setUsesDemoFolder(false)
         DownloadStore.ensureDirectory()
     }
 
     override func tearDown() {
         for url in createdFiles { try? FileManager.default.removeItem(at: url) }
         createdFiles = []
-        DownloadStore.setCompleteFileNames([:])
+        DownloadStore.setUsesDemoFolder(usedDemoFolder)   // also forgets the registered names
     }
 
     private func track(id: String = "tests-\(UUID().uuidString)", container: String?, codec: String? = nil) -> Track {
@@ -334,6 +338,50 @@ final class DownloadStoreTests: XCTestCase {
         XCTAssertNil(DownloadStore.localURL(for: asListedLater), "without the registry the derived name is .mp3")
         DownloadStore.setCompleteFileNames([asDownloaded.id: DownloadStore.fileName(for: asDownloaded)])
         XCTAssertEqual(DownloadStore.localURL(for: asListedLater)?.pathExtension, "flac")
+    }
+
+    /// An error page saved as a song is not played but reported, so that the
+    /// track streams now and is downloaded again.
+    func testDamagedDownloadIsReportedInsteadOfPlayed() throws {
+        let page = Data("<!DOCTYPE html><html><body>Sign in</body></html>".utf8)
+        for (name, content) in [("error page", page), ("empty file", Data())] {
+            let damaged = track(container: "flac")
+            let url = DownloadStore.fileURL(for: damaged)
+            try content.write(to: url)
+            createdFiles.append(url)
+            let reported = expectation(forNotification: DownloadStore.damagedFileNotification, object: nil) {
+                $0.object as? String == damaged.id
+            }
+            XCTAssertNil(DownloadStore.localURL(for: damaged), name)
+            wait(for: [reported], timeout: 1)
+        }
+    }
+
+    func testCleaningUpDeletesOnlyDamagedFiles() throws {
+        let good = track(container: "flac"), damaged = track(container: "mp3")
+        try touch(DownloadStore.fileURL(for: good))
+        try Data(#"{"error":"Unauthorized"}"#.utf8).write(to: DownloadStore.fileURL(for: damaged))
+        createdFiles.append(DownloadStore.fileURL(for: damaged))
+        DownloadStore.deleteDamagedFiles()
+        let left = DownloadStore.audioFiles()
+        XCTAssertNotNil(left[DownloadStore.fileName(for: good)])
+        XCTAssertNil(left[DownloadStore.fileName(for: damaged)])
+    }
+
+    /// Leaving the demo wipes its downloads; the user's own must survive.
+    func testDemoDownloadsAreKeptApart() throws {
+        let own = track(container: "flac")
+        try touch(DownloadStore.fileURL(for: own))
+
+        DownloadStore.setUsesDemoFolder(true)
+        DownloadStore.ensureDirectory()
+        XCTAssertNil(DownloadStore.localURL(for: own), "the demo does not see the user's downloads")
+        let demo = track(container: "mp3")
+        try touch(DownloadStore.fileURL(for: demo))
+
+        DownloadStore.setUsesDemoFolder(false)
+        XCTAssertNil(DownloadStore.localURL(for: demo))
+        XCTAssertNotNil(DownloadStore.localURL(for: own))
     }
 
     func testAudioFileListingSkipsBookkeeping() throws {
