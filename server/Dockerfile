@@ -33,8 +33,10 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     DATABASE_PATH=/data/jellyamp.sqlite \
     MUSICNN_MODEL_PATH=/models/msd-musicnn-1.pb
 
+# libatomic1: the Essentia wheel links to it but does not bring it along.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ffmpeg \
+    && if [ "$WITH_ANALYSIS" = "1" ]; then extra="libatomic1"; fi \
+    && apt-get install -y --no-install-recommends ffmpeg ${extra:-} \
     && rm -rf /var/lib/apt/lists/*
 
 # Unprivileged user; /data holds the SQLite database (mount a volume there).
@@ -50,6 +52,7 @@ COPY jellyamp_server ./jellyamp_server
 RUN pip install ".[sage]" \
     && if [ "$WITH_ANALYSIS" = "1" ]; then \
          pip install ".[analysis]" \
+         && python -c "import essentia.standard" \
          && python -c "import sys, urllib.request; urllib.request.urlretrieve(sys.argv[1], sys.argv[2])" \
               "$MUSICNN_MODEL_URL" "$MUSICNN_MODEL_PATH" \
          && test -s "$MUSICNN_MODEL_PATH"; \
