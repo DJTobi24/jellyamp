@@ -5,6 +5,25 @@ import FoundationNetworking
 #endif
 
 final class SmartSyncPlannerTests: XCTestCase {
+    /// The sonic server is away: the mixes it delivered earlier stay on the
+    /// device, the other rules keep working.
+    func testMixesSurviveAnUnreachableSonicServer() {
+        let rules = SmartSyncRules(autoDownloadFavorites: true, keepLatestMixes: 2)
+        let synced = ["old-favorite", "mix-1", "mix-2"]
+        let mix = SmartSyncPlanner.placeholderForUnavailableMixes(syncedIDs: synced, coveredByOtherRules: ["old-favorite", "new-favorite"])
+        XCTAssertEqual(mix.itemIDs, ["mix-1", "mix-2"])
+
+        let plan = SmartSyncPlanner(rules: rules).plan(
+            favoriteIDs: ["old-favorite", "new-favorite"],
+            mixes: [mix],
+            downloadedIDs: Set(synced),
+            pinnedIDs: []
+        )
+        XCTAssertEqual(plan.desired, ["old-favorite", "new-favorite", "mix-1", "mix-2"])
+        XCTAssertEqual(plan.download, ["new-favorite"])
+        XCTAssertTrue(plan.evict.isEmpty)
+    }
+
     private func mix(_ id: String, items: [String]) -> MixDescriptor {
         MixDescriptor(id: id, title: id, itemIDs: items)
     }

@@ -129,6 +129,6 @@ enum LaunchOptions {
             defaults.removePersistentDomain(forName: domain)
         }
         LibraryCache.clearAll()
-        DownloadStore.wipe()
+        DownloadStore.wipeIncludingDemo()
     }
 }

@@ -9,6 +9,7 @@ struct MixDetailView: View {
     let mix: MixDescriptor
     @State private var tracks: [Track] = []
     @State private var isLoaded = false
+    @State private var errorMessage: String?
     @State private var showSavePrompt = false
 
     var body: some View {
@@ -20,14 +21,18 @@ struct MixDetailView: View {
                     .padding(.horizontal)
                     .padding(.vertical, 8)
             }
-            TrackListContent(
-                tracks: tracks,
-                isLoaded: isLoaded,
-                emptyMessage: String(localized: "The tracks of this mix are no longer in your library.")
-            )
-            .listStyle(.plain)
-            .overlay {
-                if !isLoaded { ProgressView() }
+            if let errorMessage {
+                ErrorStateView(message: errorMessage) { Task { await load() } }
+            } else {
+                TrackListContent(
+                    tracks: tracks,
+                    isLoaded: isLoaded,
+                    emptyMessage: String(localized: "The tracks of this mix are no longer in your library.")
+                )
+                .listStyle(.plain)
+                .overlay {
+                    if !isLoaded { ProgressView() }
+                }
             }
         }
         .navigationTitle(mix.title)
@@ -49,10 +54,15 @@ struct MixDetailView: View {
     private func load() async {
         guard !isLoaded else { return }
         guard let resolver = container.trackResolver else { return }
-        if let resolved = try? await resolver.tracks(byIDs: mix.itemIDs) {
-            tracks = HomeShelves.uniqued(resolved)
+        errorMessage = nil
+        do {
+            tracks = HomeShelves.uniqued(try await resolver.tracks(byIDs: mix.itemIDs))
+            isLoaded = true
+        } catch {
+            // Not the same as "the tracks are gone", which an empty list says.
+            guard !LibraryErrorText.isCancellation(error) else { return }
+            errorMessage = LibraryErrorText.message(for: error)
         }
-        isLoaded = true
     }
 }
 

@@ -243,11 +243,17 @@ struct NowPlayingView: View {
     @ViewBuilder
     private var errorBanner: some View {
         if let errorMessage = playerState.errorMessage {
-            Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
-                .font(.footnote)
-                .foregroundStyle(.red)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal)
+            VStack(spacing: 8) {
+                Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
+                    .font(.footnote)
+                    .foregroundStyle(.red)
+                    .multilineTextAlignment(.center)
+                // `play()` on a failed track starts it again from the top.
+                Button("Try Again") { container.player?.play() }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+            }
+            .padding(.horizontal)
         }
     }
 

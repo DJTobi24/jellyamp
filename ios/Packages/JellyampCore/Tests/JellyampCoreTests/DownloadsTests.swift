@@ -311,6 +311,37 @@ final class DownloadQueueTests: XCTestCase {
         XCTAssertFalse(again.changed)
     }
 
+    func testRefetchReplacesTheFileOfACompleteDownloadOnly() {
+        var index = queued(["a", "b"])
+        _ = index.startNext(now: t0, policy: DownloadQueuePolicy(maxConcurrent: 1))
+        index.markCompleted(id: "a", bytes: 512, now: t0)
+
+        XCTAssertEqual(index.refetch(id: "a"), "a.flac")
+        XCTAssertEqual(index.entry(for: "a")?.phase, .queued)
+        XCTAssertEqual(index.entry(for: "a")?.bytes, 0)
+        XCTAssertNil(index.entry(for: "a")?.completedAt)
+        XCTAssertEqual(index.pins.count, queued(["a", "b"]).pins.count, "the pin stays, so the track is still wanted")
+
+        XCTAssertNil(index.refetch(id: "b"), "not complete")
+        XCTAssertNil(index.refetch(id: "unknown"))
+    }
+
+    /// Jellyfin 12 refused every download of older app versions with 401;
+    /// they must not stay "failed" once the app sends its token correctly.
+    func testRetryUnauthorizedLeavesOtherFailuresAlone() {
+        var index = queued(["refused", "missing"])
+        _ = index.startNext(now: t0)
+        index.markFailed(id: "refused", failure: .unauthorized, now: t0)
+        index.markFailed(id: "missing", failure: .notFound, now: t0)
+
+        index.retryUnauthorized()
+
+        XCTAssertEqual(index.entry(for: "refused")?.phase, .queued)
+        XCTAssertNil(index.entry(for: "refused")?.failure)
+        XCTAssertEqual(index.entry(for: "refused")?.attempts, 0)
+        XCTAssertEqual(index.entry(for: "missing")?.phase, .failed)
+    }
+
     func testReconcileAdoptsLegacyFileNamesAndFillsSizes() {
         // Migrated entries have unknown sizes and legacy names.
         var index = DownloadIndex.migrated(fromLegacyTracks: [track("a", container: nil)], now: t0)

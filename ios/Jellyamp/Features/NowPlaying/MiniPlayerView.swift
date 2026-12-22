@@ -33,7 +33,7 @@ struct MiniPlayerView: View {
                                 Text(errorMessage)
                                     .font(.caption)
                                     .foregroundStyle(.red)
-                                    .lineLimit(1)
+                                    .lineLimit(2)
                             } else {
                                 Text(track.artistName)
                                     .font(.caption)

@@ -19,7 +19,8 @@ final class PlayerStateModel: ObservableObject {
     /// Non-nil when the current track failed to start; surfaced in the UI.
     @Published var errorMessage: String?
     /// The typed reason behind `errorMessage` (`failure?.message`), nil while
-    /// nothing is wrong. Set by the engine together with `errorMessage`.
+    /// nothing is wrong. The engine sets it right before `errorMessage`, whose
+    /// observers read it.
     @Published var failure: PlaybackFailure?
     /// Sleep-timer state for the moon button / countdown in the player.
     @Published var sleepTimerActive = false

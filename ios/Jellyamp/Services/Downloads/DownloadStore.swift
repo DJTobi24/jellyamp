@@ -16,8 +16,30 @@ import JellyampCore
 ///     Downloads/Artwork/<itemID>   covers for offline browsing
 enum DownloadStore {
     static var directory: URL {
+        registryLock.lock()
+        let name = usesDemoFolder ? demoFolderName : folderName
+        registryLock.unlock()
+        return folder(named: name)
+    }
+
+    private static let folderName = "Downloads"
+    private static let demoFolderName = "DemoDownloads"
+    private static var usesDemoFolder = false
+
+    private static func folder(named name: String) -> URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        return base.appendingPathComponent("Downloads", isDirectory: true)
+        return base.appendingPathComponent(name, isDirectory: true)
+    }
+
+    /// Demo mode keeps its downloads in a folder of its own. It can be entered
+    /// while the downloads of a user whose sign-in expired are waiting on the
+    /// device; sharing one folder, leaving the demo deleted them.
+    /// Switch before the session's `DownloadManager` is created.
+    static func setUsesDemoFolder(_ enabled: Bool) {
+        registryLock.lock()
+        usesDemoFolder = enabled
+        completeFileNames = [:]
+        registryLock.unlock()
     }
 
     static var indexURL: URL { directory.appendingPathComponent("index.json") }
@@ -44,6 +66,8 @@ enum DownloadStore {
 
     /// The local file for a track if it's fully downloaded, else nil. Files
     /// only appear here once a transfer finished, so existence means complete.
+    /// A file that is recognisably not audio is not returned but reported, so
+    /// the track streams now and is downloaded again.
     static func localURL(for track: Track) -> URL? {
         registryLock.lock()
         let registered = completeFileNames[track.id]
@@ -56,9 +80,44 @@ enum DownloadStore {
         if !legacyName.contains("/") { candidates.append(legacyName) }
         for name in candidates {
             let url = fileURL(named: name)
-            if FileManager.default.fileExists(atPath: url.path) { return url }
+            guard FileManager.default.fileExists(atPath: url.path) else { continue }
+            if isPlausibleAudio(at: url) { return url }
+            reportDamaged(trackID: track.id)
         }
         return nil
+    }
+
+    // MARK: Damaged files
+
+    /// Posted (any thread) when a downloaded file cannot be used; the object
+    /// is the track id. `DownloadManager` then fetches the track again.
+    static let damagedFileNotification = Notification.Name("dev.djtobi.jellyamp.downloadDamaged")
+
+    /// For the player: the downloaded file of this track could not be decoded
+    /// although the device supports its format.
+    static func reportDamaged(trackID: String) {
+        NotificationCenter.default.post(name: damagedFileNotification, object: trackID)
+    }
+
+    /// Reads the first bytes only; cheap enough for the main thread.
+    static func isPlausibleAudio(at url: URL, contentType: String? = nil) -> Bool {
+        // Unreadable (locked device, no permission) is not the same as damaged.
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return true }
+        defer { try? handle.close() }
+        do {
+            let head = try handle.read(upToCount: AudioPayload.headLength) ?? Data()
+            return AudioPayload.isPlausible(head: head, contentType: contentType)
+        } catch {
+            return true
+        }
+    }
+
+    /// Deletes downloads that are not audio (empty files, error pages saved
+    /// by a proxy's "200 OK"). Opens every file: call off the main thread.
+    static func deleteDamagedFiles() {
+        for name in audioFiles().keys where !isPlausibleAudio(at: fileURL(named: name)) {
+            deleteFile(named: name)
+        }
     }
 
     /// Track id → file name of every complete download, published by the
@@ -147,6 +206,13 @@ enum DownloadStore {
     /// Deletes everything (sign-out / "Remove all downloads").
     static func wipe() {
         try? FileManager.default.removeItem(at: directory)
+        ensureDirectory()
+    }
+
+    /// `wipe`, plus what an earlier demo left behind (clean-slate launch).
+    static func wipeIncludingDemo() {
+        try? FileManager.default.removeItem(at: folder(named: demoFolderName))
+        try? FileManager.default.removeItem(at: folder(named: folderName))
         ensureDirectory()
     }
 }

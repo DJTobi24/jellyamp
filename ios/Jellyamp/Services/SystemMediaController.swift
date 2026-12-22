@@ -38,7 +38,7 @@ final class SystemMediaController {
     /// Artwork is fetched async per track; remember which track it belongs to.
     private var artworkTrackID: String?
     private let artworkCache = NSCache<NSString, MPMediaItemArtwork>()
-    private var wasPlayingBeforeInterruption = false
+    private var interruptions = InterruptionPolicy()
 
     private let log = Logger(subsystem: "dev.djtobi.Jellyamp", category: "SystemMedia")
 
@@ -188,6 +188,7 @@ final class SystemMediaController {
                 // `$isPlaying` fires before the property changes, so pass the
                 // new value along instead of reading it back.
                 self.pushElapsed(self.playerState.currentTime, rate: isPlaying ? 1 : 0)
+                if isPlaying { self.interruptions.playbackStarted() }
             }
             .store(in: &cancellables)
 
@@ -358,16 +359,18 @@ final class SystemMediaController {
         switch type {
         case .began:
             log.info("interruption began — pausing (wasPlaying=\(self.playerState.isPlaying, privacy: .public))")
-            wasPlayingBeforeInterruption = playerState.isPlaying || playerState.isLoading
-            player.pause()
+            // Pausing a player that is not playing would replace a failed
+            // track's error with "paused".
+            if interruptions.began(isPlaying: playerState.isPlaying || playerState.isLoading) {
+                player.pause()
+            }
         case .ended:
             let optionsRaw = info[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
             let options = AVAudioSession.InterruptionOptions(rawValue: optionsRaw)
             log.info("interruption ended (shouldResume=\(options.contains(.shouldResume), privacy: .public))")
-            if options.contains(.shouldResume), wasPlayingBeforeInterruption {
+            if interruptions.ended(shouldResume: options.contains(.shouldResume)) {
                 player.play()
             }
-            wasPlayingBeforeInterruption = false
         @unknown default:
             break
         }
@@ -379,7 +382,7 @@ final class SystemMediaController {
         guard let info = notification.userInfo,
               let reasonRaw = info[AVAudioSessionRouteChangeReasonKey] as? UInt,
               let reason = AVAudioSession.RouteChangeReason(rawValue: reasonRaw) else { return }
-        if reason == .oldDeviceUnavailable {
+        if reason == .oldDeviceUnavailable, playerState.isPlaying || playerState.isLoading {
             log.info("audio route lost (headphones unplugged?) — pausing")
             player.pause()
         }

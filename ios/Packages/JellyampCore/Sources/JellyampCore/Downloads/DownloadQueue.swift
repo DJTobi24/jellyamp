@@ -157,6 +157,32 @@ extension DownloadIndex {
         entries[id] = entry
     }
 
+    /// The file of a finished download turned out to be unusable (an error page
+    /// saved as audio, a truncated file): fetch the track again. Returns the
+    /// name of the file to delete, or nil when the track is not complete.
+    @discardableResult
+    public mutating func refetch(id: String) -> String? {
+        guard var entry = entries[id], entry.phase == .complete else { return nil }
+        entry.phase = .queued
+        entry.attempts = 0
+        entry.bytes = 0
+        entry.failure = nil
+        entry.retryAt = nil
+        entry.completedAt = nil
+        entries[id] = entry
+        return entry.fileName
+    }
+
+    /// Downloads the server refused for lack of a valid sign-in go back to
+    /// the queue. For the start of a session: it has a token of its own, and
+    /// the refusal was about the old one (or about how an older app version
+    /// sent it).
+    public mutating func retryUnauthorized() {
+        for entry in pendingEntries where entry.phase == .failed && entry.failure == .unauthorized {
+            retry(id: entry.id)
+        }
+    }
+
     /// Pauses everything unfinished; returns the ids whose transfers must stop.
     public mutating func pauseAll() -> [String] {
         var running: [String] = []

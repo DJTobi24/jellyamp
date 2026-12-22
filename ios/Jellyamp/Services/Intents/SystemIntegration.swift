@@ -110,8 +110,14 @@ final class SystemIntegration {
               let albumID = activity.userInfo?[ListeningActivity.albumIDKey] as? String else { return }
         let albumName = activity.userInfo?[ListeningActivity.albumNameKey] as? String ?? ""
         Task { @MainActor in
-            guard let commands = try? await MusicCommands.live() else { return }
-            _ = try? await commands.play(MusicItemRef(kind: .album, id: albumID, name: albumName), shuffled: false)
+            do {
+                let commands = try await MusicCommands.live()
+                try await commands.play(MusicItemRef(kind: .album, id: albumID, name: albumName), shuffled: false)
+            } catch let error as MusicCommandError {
+                ToastCenter.shared.show(String(localized: error.localizedStringResource), style: .error)
+            } catch {
+                ToastCenter.shared.showError(String(localized: "Could not load the tracks"), error: error)
+            }
         }
     }
 }

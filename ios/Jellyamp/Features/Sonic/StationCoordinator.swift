@@ -51,8 +51,6 @@ final class StationCoordinator: ObservableObject {
     @Published private(set) var activeStation: StationDefinition?
     /// Set while a tapped station loads its first batch (spinner on the card).
     @Published private(set) var startingStationID: String?
-    /// User-facing reason the last start failed; cleared by the alert.
-    @Published var failureMessage: String?
 
     private var session: StationSession?
     private var source: RadioSource?
@@ -69,7 +67,6 @@ final class StationCoordinator: ObservableObject {
         // discarded by the generation check and must not block new refills.
         isRefilling = false
         startingStationID = station.id
-        failureMessage = nil
 
         Task { @MainActor in
             var fresh = StationSession(station: station)
@@ -79,13 +76,19 @@ final class StationCoordinator: ObservableObject {
             } catch {
                 guard token == self.generation else { return }
                 self.startingStationID = nil
-                self.failureMessage = String(localized: "The station could not be loaded. Check your connection and try again.")
+                self.startFailed(
+                    String(localized: "The station could not be loaded. Check your connection and try again."),
+                    retry: { [weak self, weak container] in
+                        guard let self, let container else { return }
+                        self.start(station, container: container)
+                    }
+                )
                 return
             }
             guard token == self.generation else { return }
             self.startingStationID = nil
             guard !tracks.isEmpty else {
-                self.failureMessage = String(localized: "No tracks were found for this station.")
+                self.startFailed(String(localized: "No tracks were found for this station."), retry: nil)
                 return
             }
             // Install the session before loading: the player publishes the
@@ -95,6 +98,18 @@ final class StationCoordinator: ObservableObject {
             self.activeStation = station
             player.load(queue: PlayQueue(tracks: tracks))
         }
+    }
+
+    /// A banner, not an alert on one screen: "Start Track Radio" is offered in
+    /// every track menu, and an alert owned by Home never showed from there.
+    private func startFailed(_ reason: String, retry: (() -> Void)?) {
+        ToastCenter.shared.show(
+            String(localized: "Station Unavailable"),
+            detail: reason,
+            style: .error,
+            actionTitle: retry == nil ? nil : String(localized: "Try Again"),
+            action: retry
+        )
     }
 
     func stop() {

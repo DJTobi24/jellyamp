@@ -143,6 +143,8 @@ final class DependencyContainer: ObservableObject {
             // applies to that launch alone.
             let demoSession = try DemoMode.shared.start(deviceID: Self.persistentDeviceID(), remember: !LaunchOptions.demo)
             isDemoMode = true
+            // The downloads of a user whose sign-in expired stay untouched.
+            DownloadStore.setUsesDemoFolder(true)
             account = DemoMode.shared.account
             signedOutNotice = nil
             await activate(session: demoSession)
@@ -263,6 +265,9 @@ final class DependencyContainer: ObservableObject {
             DemoMode.shared.stop()
             LibraryCache.clearAll()
             downloads?.clearAll()
+            downloads?.close()
+            DownloadStore.wipe()
+            DownloadStore.setUsesDemoFolder(false)
             return
         }
         credentialStore.clear()
@@ -279,6 +284,7 @@ final class DependencyContainer: ObservableObject {
         guard session != nil else { return }
         // Their URLs carry the dead token; they restart after the next sign-in.
         downloads?.suspendTransfers()
+        downloads?.close()
         tearDownSession()
         credentialStore.markSessionExpired()
         signedOutNotice = Self.sessionExpiredNotice
@@ -318,6 +324,7 @@ final class DependencyContainer: ObservableObject {
         LibraryCache.clearAll()
         if let downloads {
             downloads.clearAll()
+            downloads.close()
         } else {
             BackgroundDownloadSession.shared.cancelAll()
             DownloadStore.wipe()
@@ -407,6 +414,7 @@ final class DependencyContainer: ObservableObject {
             }
         )
         setupAutoplay()
+        observePlaybackFailures()
         // Made-up tracks have no business on someone's Last.fm profile.
         if !isDemoMode {
             scrobbling.start(playerState: playerState, settings: settings.scrobbling)
@@ -454,6 +462,46 @@ final class DependencyContainer: ObservableObject {
             .store(in: &cancellables)
     }
 
+    // MARK: - Playback failures
+
+    /// Says why music does not play, wherever the user is: the mini player has
+    /// room for a few words only, and a track that was skipped because it could
+    /// not be loaded would otherwise just disappear.
+    private func observePlaybackFailures() {
+        playerState.$errorMessage
+            .removeDuplicates()
+            .sink { [weak self] message in
+                // Read now: a skip replaces the track and clears the failure
+                // before the next main-actor turn.
+                guard let self, let message, let track = self.playerState.currentTrack else { return }
+                let failure = self.playerState.failure
+                Task { @MainActor in await self.reportPlaybackFailure(message, failure: failure, of: track) }
+            }
+            .store(in: &cancellables)
+    }
+
+    private func reportPlaybackFailure(_ message: String, failure: PlaybackFailure?, of track: Track) async {
+        if failure == .unauthorized || playerState.failure == .unauthorized {
+            // Ends the session if the token really is dead, like a refused
+            // API call or download does.
+            Task { await validateStoredSession() }
+        }
+        // The engine moves on right away when it skips the track.
+        try? await Task.sleep(nanoseconds: 400_000_000)
+        guard isSignedIn, let player else { return }
+        if playerState.errorMessage != nil, playerState.currentTrack?.id == track.id {
+            ToastCenter.shared.show(
+                String(localized: "Couldn't play “\(track.title)”"),
+                detail: message,
+                style: .error,
+                actionTitle: String(localized: "Try Again"),
+                action: { [weak player] in player?.play() }
+            )
+        } else if playerState.currentTrack != nil, playerState.currentTrack?.id != track.id {
+            ToastCenter.shared.show(String(localized: "Skipped “\(track.title)”"), detail: message, style: .error)
+        }
+    }
+
     private func handleTrackChanged(to trackID: String) {
         playHistory.append(trackID)
         if playHistory.count > 200 { playHistory.removeFirst(playHistory.count - 200) }
@@ -482,7 +530,9 @@ final class DependencyContainer: ObservableObject {
             var queuedIDs = playerState.upNext.map(\.id)
             if let current = playerState.currentTrack?.id { queuedIDs.append(current) }
             let fresh = radioFeeder.selectTracks(from: candidates, queuedIDs: queuedIDs, historyIDs: playHistory)
-            guard !fresh.isEmpty else { return }
+            // Adding to an empty queue starts playback: after a sign-out or
+            // once the queue has ended meanwhile, that is not wanted.
+            guard !fresh.isEmpty, self.player === player, playerState.currentTrack != nil else { return }
             player.enqueue(fresh)
         }
     }
@@ -491,8 +541,13 @@ final class DependencyContainer: ObservableObject {
     /// Jellyfin-only fallback. The UI follows `sonicCapabilities`.
     func rewireSonicProvider() async {
         guard let session else { return }
+        // Work with Jellyfin's Instant Mix until the server has answered: an
+        // unreachable one takes a minute to time out, and until then autoplay,
+        // Instant Mix and track radio did nothing at all.
+        if sonic == nil { useFallbackSonicProvider(for: session) }
         if isDemoMode, let demoURL = DemoMode.shared.baseURL,
            case .available(let capabilities) = await SonicServerDiscovery().probe(baseURL: demoURL, apiKey: DemoMode.shared.sonicAPIKey) {
+            guard self.session == session else { return }
             // The demo server also answers the Sonic API, so the sample
             // library shows Mixes for You and Sonic Adventure.
             sonic = SonicAPIClient(baseURL: demoURL, apiKey: DemoMode.shared.sonicAPIKey)
@@ -503,18 +558,25 @@ final class DependencyContainer: ObservableObject {
            let apiKey = credentialStore.loadSonicAPIKey(),
            case .available(let capabilities) = await SonicServerDiscovery().probe(baseURL: url, apiKey: apiKey),
            !capabilities.capabilities.isEmpty {
+            // Signed out (or switched accounts) while waiting.
+            guard self.session == session else { return }
             sonic = SonicAPIClient(baseURL: url, apiKey: apiKey)
             sonicCapabilities = capabilities
         } else {
             // Also taken while a freshly installed sonic server has not analyzed
             // anything yet (it reports no capabilities): Jellyfin's Instant Mix
             // keeps working until the first scan finishes.
-            let fallback = JellyfinFallbackSonicProvider(
-                source: InstantMixAdapter(api: InstantMixAPI(session: session, transport: makeGatedSessionTransport()))
-            )
-            sonic = fallback
-            sonicCapabilities = fallback.capabilities
+            guard self.session == session else { return }
+            useFallbackSonicProvider(for: session)
         }
+    }
+
+    private func useFallbackSonicProvider(for session: JellyfinSession) {
+        let fallback = JellyfinFallbackSonicProvider(
+            source: InstantMixAdapter(api: InstantMixAPI(session: session, transport: makeGatedSessionTransport()))
+        )
+        sonic = fallback
+        sonicCapabilities = fallback.capabilities
     }
 
     /// Saves the optional jellyamp-server configuration and re-wires the

@@ -1991,6 +1991,16 @@
         }
       }
     },
+    "Couldn't play “%@”" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "„%@“ konnte nicht abgespielt werden"
+          }
+        }
+      }
+    },
     "Couldn't reach your Jellyfin server. Check the connection and try again." : {
       "localizations" : {
         "de" : {
@@ -6087,6 +6097,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Singles & EPs"
+          }
+        }
+      }
+    },
+    "Skipped “%@”" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "„%@“ übersprungen"
           }
         }
       }

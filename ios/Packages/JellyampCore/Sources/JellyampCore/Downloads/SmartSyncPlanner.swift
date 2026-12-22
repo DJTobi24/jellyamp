@@ -76,6 +76,15 @@ public struct SmartSyncPlanner: Sendable {
         }
     }
 
+    /// Stands in for the mixes while the sonic server cannot be asked for them
+    /// (it is down, or only reachable at home): everything smart sync holds
+    /// that the other rules do not cover. Planning with no mixes at all would
+    /// evict them, and that just when they are needed.
+    public static func placeholderForUnavailableMixes(syncedIDs: [String], coveredByOtherRules: [String]) -> MixDescriptor {
+        let covered = Set(coveredByOtherRules)
+        return MixDescriptor(id: "unavailable-mixes", title: "", itemIDs: syncedIDs.filter { !covered.contains($0) })
+    }
+
     /// - Parameters:
     ///   - favoriteIDs: the user's favorite tracks
     ///   - favoriteAlbumTrackIDs: the tracks of the user's favorite albums

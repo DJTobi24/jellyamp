@@ -65,11 +65,6 @@ struct HomeStationShelves: View {
                 }
             }
         }
-        .alert("Station Unavailable", isPresented: failureBinding) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text(stations.failureMessage ?? "")
-        }
     }
 
     private func cards(for definitions: [StationDefinition]) -> some View {
@@ -89,14 +84,6 @@ struct HomeStationShelves: View {
         }
     }
 
-    private var failureBinding: Binding<Bool> {
-        Binding(
-            get: { stations.failureMessage != nil },
-            set: { isPresented in
-                if !isPresented { stations.failureMessage = nil }
-            }
-        )
-    }
 }
 
 /// Square tile for a station: artist artwork for artist radio, a tinted

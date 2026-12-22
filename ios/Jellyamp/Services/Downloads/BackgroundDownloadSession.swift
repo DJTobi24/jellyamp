@@ -225,6 +225,14 @@ final class BackgroundDownloadSession: NSObject, URLSessionDownloadDelegate, @un
             pendingFailures[downloadTask.taskIdentifier] = failure
             return
         }
+        // Neither does "200 OK" mean audio: a reverse proxy or a captive
+        // portal answers with its sign-in page.
+        let contentType = (downloadTask.response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Type")
+        guard DownloadStore.isPlausibleAudio(at: location, contentType: contentType) else {
+            log.error("download is not audio (\(contentType ?? "no content type", privacy: .public))")
+            pendingFailures[downloadTask.taskIdentifier] = .badResponse
+            return
+        }
         // `location` is deleted when this method returns: move synchronously.
         DownloadStore.ensureDirectory()
         let destination = DownloadStore.fileURL(named: info.fileName)

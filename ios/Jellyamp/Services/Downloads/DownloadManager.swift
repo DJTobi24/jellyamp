@@ -62,10 +62,19 @@ final class DownloadManager: ObservableObject, OfflineCatalogProviding {
     private let backgroundWindow = 200
     private let log = Logger(subsystem: "dev.djtobi.Jellyamp", category: "Downloads")
     private var allowsCellular = false
+    /// The session is over (`close`): the files belong to whoever comes next.
+    private var isClosed = false
     private var genreNamesByID: [String: String] = [:]
     private var cachedCatalog: OfflineCatalog?
     private var saveTask: Task<Void, Never>?
     private var retryTask: Task<Void, Never>?
+    /// Running transfers that continue from resume data. That data contains
+    /// the original request, token included, so a refusal says nothing about
+    /// a fresh request.
+    private var continuedFromResumeData: Set<String> = []
+    /// Tracks fetched again in this session because their file was damaged;
+    /// a second bad copy is the server's, not the transfer's.
+    private var repairedTrackIDs: Set<String> = []
     private var cancellables: Set<AnyCancellable> = []
 
     init(session: JellyfinSession, transport: BackgroundDownloadSession = .shared) {
@@ -85,6 +94,12 @@ final class DownloadManager: ObservableObject, OfflineCatalogProviding {
                     self.pump(window: self.backgroundWindow)
                     self.saveNow()
                 }
+            }
+            .store(in: &cancellables)
+        NotificationCenter.default.publisher(for: DownloadStore.damagedFileNotification)
+            .compactMap { $0.object as? String }
+            .sink { [weak self] trackID in
+                Task { @MainActor in self?.replaceDamagedFile(of: trackID) }
             }
             .store(in: &cancellables)
         Task { await self.reconcile() }
@@ -248,11 +263,20 @@ final class DownloadManager: ObservableObject, OfflineCatalogProviding {
             index.requeue(id: trackID)
         }
         // Refused transfers are worth another try with the new token.
-        for entry in index.orderedEntries where entry.phase == .failed && entry.failure == .unauthorized {
-            index.retry(id: entry.id)
-        }
+        index.retryUnauthorized()
         publishDerivedState()
         saveNow()
+    }
+
+    /// Ends this manager's hold on the files. Something may keep it alive a
+    /// little longer (a reconciliation under way, a view); writing its index
+    /// then would replace that of the next session, whose files would look
+    /// orphaned and be deleted.
+    func close() {
+        isClosed = true
+        saveTask?.cancel()
+        retryTask?.cancel()
+        cancellables.removeAll()
     }
 
     // MARK: Queue control
@@ -332,7 +356,7 @@ final class DownloadManager: ObservableObject, OfflineCatalogProviding {
     /// Starts as many transfers as the policy allows (or, with `window`, as
     /// many as should be in the system's hands at once).
     private func pump(window: Int? = nil) {
-        guard isReady else { return }
+        guard isReady, !isClosed else { return }
         var storageWasShort = false
         var effectivePolicy = policy
         if let window { effectivePolicy.maxConcurrent = max(window, policy.maxConcurrent) }
@@ -344,11 +368,17 @@ final class DownloadManager: ObservableObject, OfflineCatalogProviding {
                 storageWasShort = true
                 continue
             }
+            let resumeData = DownloadStore.takeResumeData(for: entry.id)
+            if resumeData == nil {
+                continuedFromResumeData.remove(entry.id)
+            } else {
+                continuedFromResumeData.insert(entry.id)
+            }
             transport.start(
                 trackID: entry.id,
                 fileName: entry.fileName,
                 url: StreamURLBuilder.downloadURL(for: entry.id, session: session),
-                resumeData: DownloadStore.takeResumeData(for: entry.id),
+                resumeData: resumeData,
                 allowsCellular: allowsCellular,
                 expectedBytes: expected
             )
@@ -371,6 +401,7 @@ final class DownloadManager: ObservableObject, OfflineCatalogProviding {
             }
         case .finished(let trackID, let fileName, let bytes):
             progress.fractions[trackID] = nil
+            continuedFromResumeData.remove(trackID)
             DownloadStore.deleteResumeData(for: trackID)
             guard let entry = index.entry(for: trackID), entry.fileName == fileName else {
                 // Removed while the last bytes arrived.
@@ -384,6 +415,14 @@ final class DownloadManager: ObservableObject, OfflineCatalogProviding {
         case .failed(let trackID, let failure, let resumeData):
             progress.fractions[trackID] = nil
             guard index.entry(for: trackID) != nil else { return }
+            let wasContinued = continuedFromResumeData.remove(trackID) != nil
+            if wasContinued, failure == .unauthorized || failure == .badResponse {
+                // Once more from the start, with a request of our own.
+                index.requeue(id: trackID)
+                commit()
+                pump()
+                return
+            }
             if let resumeData { DownloadStore.saveResumeData(resumeData, for: trackID) }
             let decision = index.markFailed(id: trackID, failure: failure, now: Date(), policy: policy.retry)
             if failure == .unauthorized { onUnauthorized?() }
@@ -417,6 +456,18 @@ final class DownloadManager: ObservableObject, OfflineCatalogProviding {
             index.resume(id: trackID)
             index.retry(id: trackID)
         }
+    }
+
+    /// The player (or `DownloadStore`) found the file of a finished download
+    /// unusable: delete it and fetch the track again. Only once per session,
+    /// or a file the server itself holds damaged would download forever.
+    private func replaceDamagedFile(of trackID: String) {
+        guard !repairedTrackIDs.contains(trackID), let fileName = index.refetch(id: trackID) else { return }
+        repairedTrackIDs.insert(trackID)
+        log.error("downloaded file \(fileName, privacy: .public) is damaged, fetching it again")
+        DownloadStore.deleteFile(named: fileName)
+        commit()
+        pump()
     }
 
     /// Stops a running transfer but keeps what was received for a later resume.
@@ -470,13 +521,19 @@ final class DownloadManager: ObservableObject, OfflineCatalogProviding {
     /// Aligns the index with the transfers the system still runs and the
     /// files on disk, cleans up leftovers, then opens the queue.
     private func reconcile() async {
+        // Before the transfers are listed: nothing may change between that
+        // list, the file listing and the reconciliation, and this suspends.
+        // What it deletes is then missing below and queued again.
+        await Task.detached(priority: .utility) { DownloadStore.deleteDamagedFiles() }.value
         let live = await transport.liveTrackIDs()
+        guard !isClosed else { return }
         let files = DownloadStore.audioFiles()
         let result = index.reconcile(liveTaskIDs: live, files: files, now: Date())
         transport.cancel(trackIDs: Set(result.strayTaskIDs))
         for fileName in result.orphanFiles {
             DownloadStore.deleteFile(named: fileName)
         }
+        index.retryUnauthorized()
         DownloadStore.pruneResumeData(keeping: Set(index.pendingEntries.map(\.id)))
         let artworkIDs = index.referencedArtworkItemIDs
         DownloadArtworkStore.prune(keeping: artworkIDs)
@@ -502,7 +559,7 @@ final class DownloadManager: ObservableObject, OfflineCatalogProviding {
     private func saveNow() {
         saveTask?.cancel()
         saveTask = nil
-        guard let data = try? index.encoded() else { return }
+        guard !isClosed, let data = try? index.encoded() else { return }
         try? data.write(to: DownloadStore.indexURL, options: .atomic)
     }
 

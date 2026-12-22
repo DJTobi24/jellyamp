@@ -234,7 +234,7 @@ private struct KeyboardShortcuts: View {
     var body: some View {
         Group {
             Button("Play or Pause") {
-                if container.playerState.isPlaying {
+                if container.playerState.isPlaying || container.playerState.isLoading {
                     container.player?.pause()
                 } else {
                     container.player?.play()

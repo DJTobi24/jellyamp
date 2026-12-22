@@ -223,6 +223,17 @@ final class OfflineCoordinator {
                 for track in resolved { tracksByID[track.id] = track }
                 start += 100
             }
+        } else if rules.keepLatestMixes > 0, settings.sonicServerURL != nil {
+            // The server is configured but not answering (the provider then
+            // is the Jellyfin fallback, which has no mixes).
+            let placeholder = SmartSyncPlanner.placeholderForUnavailableMixes(
+                syncedIDs: downloads.index.smartSyncTrackIDs,
+                coveredByOtherRules: favoriteIDs + favoriteAlbumTrackIDs
+            )
+            for id in placeholder.itemIDs {
+                tracksByID[id] = downloads.index.entry(for: id)?.track
+            }
+            mixes = [placeholder]
         }
         // Signed out (or switched accounts) while fetching: this manager is
         // no longer the active one and must not be told to download.

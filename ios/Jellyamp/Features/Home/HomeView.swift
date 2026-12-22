@@ -212,15 +212,16 @@ struct HomeView: View {
     }
 
     private func play(mix: MixDescriptor, shuffled: Bool) {
-        Task {
-            guard let resolver = container.trackResolver,
-                  let tracks = try? await resolver.tracks(byIDs: mix.itemIDs), !tracks.isEmpty else { return }
+        guard let resolver = container.trackResolver else { return }
+        // Reports a failed or empty lookup instead of doing nothing.
+        let actions = LibraryActions(container: container, section: nil)
+        actions.withTracks({ try await resolver.tracks(byIDs: mix.itemIDs) }, perform: { tracks in
             if shuffled {
-                container.player?.playShuffled(tracks)
+                actions.shuffle(tracks)
             } else {
-                container.player?.load(queue: PlayQueue(tracks: tracks))
+                actions.play(tracks)
             }
-        }
+        })
     }
 }
 

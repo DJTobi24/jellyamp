@@ -1,5 +1,6 @@
 import UIKit
 import AVFAudio
+import OSLog
 
 final class AppDelegate: NSObject, UIApplicationDelegate {
     func application(
@@ -39,7 +40,10 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
             // and prepares the engine again before starting it.
             try session.setActive(true)
         } catch {
-            assertionFailure("audio session setup failed: \(error)")
+            // Expected during a phone call, for one. Not fatal: the engine
+            // activates the session again when playback starts.
+            Logger(subsystem: "dev.djtobi.Jellyamp", category: "Playback")
+                .error("audio session setup failed: \(error.localizedDescription, privacy: .public)")
         }
     }
 }

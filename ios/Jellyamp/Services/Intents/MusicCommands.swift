@@ -222,7 +222,7 @@ struct MusicCommands {
     /// Returns true when playback is running after the toggle.
     func togglePlayback() throws -> Bool {
         guard currentTrack != nil else { throw MusicCommandError.nothingPlaying }
-        if container.playerState.isPlaying {
+        if container.playerState.isPlaying || container.playerState.isLoading {
             player.pause()
             return false
         }
