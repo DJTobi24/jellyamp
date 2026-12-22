@@ -59,3 +59,9 @@ server/jellyamp_server/analysis/models/*.pb
 
 # Claude Code agent worktrees
 .claude/worktrees/
+
+# Built by scripts/audio-probe/run.sh
+scripts/audio-probe/Sources/AudioProbe/StreamingAudioSource.swift
+
+# Agent worktrees
+.claude/worktrees/

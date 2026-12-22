@@ -1,0 +1,26 @@
+name: Audio decoding (Apple)
+
+# The streaming decoder against Apple's real audio stack, format by format.
+# Fast (no simulator, no Xcode project), so it runs on every audio change.
+on:
+  workflow_dispatch:
+  push:
+    branches: ["claude/**"]
+    paths:
+      - "ios/Jellyamp/Services/Audio/**"
+      - "ios/Packages/JellyampCore/Sources/**"
+      - "ios/JellyampTests/Fixtures/**"
+      - "scripts/audio-probe/**"
+      - ".github/workflows/audio-probe.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Play every format and measure the output
+        run: scripts/audio-probe/run.sh
