@@ -34,5 +34,11 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
+      - name: Use Xcode 26 on the Intel runner
+        # Its default Xcode has an older SDK than the app is built with.
+        if: matrix.runner == 'macos-15-intel'
+        run: |
+          xcode="$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)"
+          echo "DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"
       - name: Play every format and measure the output
         run: scripts/audio-probe/run.sh
