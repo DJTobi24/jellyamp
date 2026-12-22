@@ -17,13 +17,13 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
-    container: swift:6.0
+    container: swift:6.4
     strategy:
       fail-fast: false
       matrix:
         package: [JellyampCore, SonicClient, JellyfinBackend, JellyfinDemo]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Test ${{ matrix.package }}
         working-directory: ios/Packages/${{ matrix.package }}
         run: swift test
@@ -38,14 +38,26 @@ jobs:
   jellyfin-live:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # The last release of every line people run. They differ (12 switched
+        # off `api_key=`, 10.11 broke `/Items/Latest`, 10.10 misplaces
+        # playlist moves), so none of them stands in for another.
+        jellyfin: ["10.10.7", "10.11.11", "12.4"]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install ffmpeg (generates the test library)
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ffmpeg
-      - name: Start Jellyfin 10.10.7 with the synthetic library
+      - name: Start Jellyfin ${{ matrix.jellyfin }} with the synthetic library
+        env:
+          JELLYFIN_IMAGE: jellyfin/jellyfin:${{ matrix.jellyfin }}
         run: scripts/dev-jellyfin/up.sh
+      # The whole package, not only JellyfinLiveTests: with the variables set,
+      # the opt-in tests of JellyfinBackendTests (sign-in, Quick Connect,
+      # playback reports, browsing, lookups) run against the server too.
       - name: Live integration tests
         shell: bash  # for pipefail
         run: |
@@ -54,7 +66,7 @@ jobs:
             -e JELLYFIN_TEST_USER=demo \
             -e JELLYFIN_TEST_PASSWORD=demo \
             -v "$PWD":/w -w /w/ios/Packages/JellyfinBackend \
-            swift:6.0 swift test --filter JellyfinLiveTests 2>&1 | tee live-tests.log
+            swift:6.4 swift test 2>&1 | tee live-tests.log
           # The tests skip themselves when they are not told about a server;
           # here that would be a green run that tested nothing.
           if ! grep -q "Executed [1-9][0-9]* tests" live-tests.log || grep -q "skipped" live-tests.log; then
@@ -68,6 +80,6 @@ jobs:
   fixtures-in-sync:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Sonic API fixtures must match between server and iOS client
         run: bash scripts/sync-fixtures.sh --check
