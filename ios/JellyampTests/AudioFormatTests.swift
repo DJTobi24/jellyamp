@@ -25,7 +25,7 @@ final class AudioFormatTests: XCTestCase {
     }
 
     override func setUp() async throws {
-        server = FixtureServer(directory: try fixture("mp3_cbr.mp3").deletingLastPathComponent())
+        server = try FixtureServer(directory: fixture("mp3_cbr.mp3").deletingLastPathComponent())
         session = JellyfinSession(serverURL: try await server.start(), deviceID: "format-tests",
                                   accessToken: FixtureServer.token, userID: "tests")
     }
