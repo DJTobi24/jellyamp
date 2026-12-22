@@ -24,6 +24,8 @@ for known limitations.
   this device cannot decode is transcoded by the server.
 - A dropped connection continues where it broke, slow connections show
   "loading", and the next track is opened ahead of time.
+- The audio session is activated in the background, so starting a track no
+  longer risks freezing the interface for a moment.
 - Crossfade between tracks; consecutive album tracks are joined without a
   fade.
 - 10-band equalizer with built-in presets and a live band graph.

@@ -183,13 +183,18 @@ public final class AVAudioEngine: NSObject {
     public func attach(_ node: AVAudioNode) { nodes.append(node) }
     public func connect(_ node1: AVAudioNode, to node2: AVAudioNode, format: AVAudioFormat?) {}
     public func prepare() {}
-    public func start() throws { isRunning = true; startCount += 1 }
+    public func start() throws {
+        // As on the device: no output without an active session.
+        guard AVAudioSession.isActive else { throw NSError(domain: "session not active", code: 1) }
+        isRunning = true; startCount += 1
+    }
     public func stop() { halt() }
     public private(set) var isRunning = false
     public var playerNodes: [AVAudioPlayerNode] { nodes.compactMap { $0 as? AVAudioPlayerNode } }
 
     private func halt() {
         isRunning = false
+        AVAudioSession.isActive = false
         // Worst case for the player: everything scheduled is lost.
         playerNodes.forEach { $0.stop() }
     }
@@ -206,7 +211,15 @@ public final class AVAudioSession {
     public struct Mode { public static let `default` = Mode() }
     public static func sharedInstance() -> AVAudioSession { AVAudioSession() }
     public var category: Category { .playback }
-    public func setActive(_ active: Bool) throws {}
+    nonisolated(unsafe) public static var isActive = false
+    /// Activating on the main thread can freeze the interface.
+    nonisolated(unsafe) public static var mainThreadCalls = 0
+    nonisolated(unsafe) public static var delay: TimeInterval = 0
+    public func setActive(_ active: Bool) throws {
+        if Thread.isMainThread { Self.mainThreadCalls += 1 }
+        if Self.delay > 0 { Thread.sleep(forTimeInterval: Self.delay) }
+        Self.isActive = active
+    }
     public func setCategory(_ category: Category, mode: Mode) throws {}
     public static let mediaServicesWereResetNotification = Notification.Name("reset")
 }

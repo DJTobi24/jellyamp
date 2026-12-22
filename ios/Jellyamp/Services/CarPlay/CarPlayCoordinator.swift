@@ -46,7 +46,7 @@ final class CarPlayPage {
 /// `CarPlayItem`s to `CPListItem`s, and keeps the templates in sync with the
 /// player and the session.
 @MainActor
-final class CarPlayCoordinator: NSObject, CPTabBarTemplateDelegate, CPNowPlayingTemplateObserver {
+final class CarPlayCoordinator: NSObject, CPTabBarTemplateDelegate, @preconcurrency CPNowPlayingTemplateObserver {
     private let interfaceController: CPInterfaceController
     private let container: DependencyContainer
     private let artworkLoader = CarPlayArtworkLoader()

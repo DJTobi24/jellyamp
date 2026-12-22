@@ -7,6 +7,9 @@ include:
     enable: ${CARPLAY_ENABLED}
 options:
   bundleIdPrefix: dev.djtobi
+  # Stamped into the generated project; an older value makes Xcode offer
+  # "Update to recommended settings", which the next generate would undo.
+  xcodeVersion: "27.0"
   deploymentTarget:
     iOS: "16.0"
   createIntermediateGroups: true

@@ -68,7 +68,7 @@ final class StationCoordinator: ObservableObject {
         isRefilling = false
         startingStationID = station.id
 
-        Task { @MainActor in
+        Task { @MainActor [self, container] in
             var fresh = StationSession(station: station)
             let tracks: [Track]
             do {

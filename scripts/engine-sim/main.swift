@@ -665,6 +665,29 @@ func ownSession(_ session: JellyfinSession) async -> SessionInfo? {
         rig.player.shutdown()
     }
 
+    if scenario(30, "S30 activating the audio session takes long: skip, pause and interruption meanwhile") {
+        AVAudioSession.delay = 0.6
+        let rig = Rig(session: session, settings: settings())
+        rig.player.load(queue: PlayQueue(tracks: [A(5), B(5), C(5)]))
+        await wait(0.3)
+        check(rig.model.isLoading && rig.playingNodes == 0, "loading while the session is activated")
+        rig.player.skipToNext()
+        await wait(1.5)
+        check(rig.current == "B" && rig.model.isPlaying && rig.playingNodes == 1, "only the track skipped to plays (\(rig.current ?? "nothing"))")
+        AVAudioEngine.last?.simulateInterruption()
+        rig.player.pause()
+        rig.player.play()
+        await wait(0.3)
+        rig.player.pause()
+        await wait(1.2)
+        check(!rig.model.isPlaying && rig.playingNodes == 0, "paused during the activation: stays paused")
+        rig.player.play()
+        await wait(1.2)
+        check(rig.current == "B" && rig.model.isPlaying && rig.playingNodes == 1, "plays again on play()")
+        rig.player.shutdown()
+    }
+
+    check(AVAudioSession.mainThreadCalls == 0, "the session is never activated on the main thread")
     print("\n\(checks - failures)/\(checks) checks passed")
 }
 

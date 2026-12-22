@@ -13,12 +13,15 @@ import JellyfinBackend
 /// transitions stay seamless. Graphic EQ works on each chain.
 ///
 /// Everything here runs on the main thread except `makeSource`, which only
-/// touches the immutable `StreamPlan` it is given. See docs/AUDIO-ENGINE.md.
-final class AudioEnginePlayer: NSObject, PlayerEngine, ObservableObject, AudioSpectrumProviding {
+/// touches the immutable `StreamPlan` it is given, and `activateSession`. That
+/// rule is what `@unchecked Sendable` (here and on `Chain`) stands for: other
+/// threads only pass the reference back to the main thread. See
+/// docs/AUDIO-ENGINE.md.
+final class AudioEnginePlayer: NSObject, PlayerEngine, ObservableObject, AudioSpectrumProviding, @unchecked Sendable {
     @Published private(set) var state: PlaybackState = .idle
     private(set) var currentTime: TimeInterval = 0
 
-    private final class Chain {
+    private final class Chain: @unchecked Sendable {
         let scheduler: TrackSchedulerNode
         var source: StreamingAudioSource?
         var startOffset: TimeInterval = 0
@@ -82,7 +85,6 @@ final class AudioEnginePlayer: NSObject, PlayerEngine, ObservableObject, AudioSp
 
     private var masterVolume: Float = 1.0
     private var loudnessGain: Float = 1.0
-    private var sessionActivated = false
     private var intendsToPlay = false
     private var shuffleEnabled = false
     private var preferredRepeatMode: RepeatMode = .off
@@ -224,7 +226,6 @@ final class AudioEnginePlayer: NSObject, PlayerEngine, ObservableObject, AudioSp
         guard let track = queue.currentTrack else { return }
         let wasIntending = intendsToPlay
         intendsToPlay = true
-        activateSession()
         if startPending {
             // A start or seek is still loading; it starts the node itself now
             // that playback is wanted.
@@ -536,8 +537,18 @@ final class AudioEnginePlayer: NSObject, PlayerEngine, ObservableObject, AudioSp
 
     @MainActor
     private func finishStart(generation: Int, plan planned: StreamPlan, result: Result<OpenedTrack, PlaybackFailure>, startOffset: TimeInterval,
-                             isNewTrack: Bool, previousPosition: TimeInterval) {
+                             isNewTrack: Bool, previousPosition: TimeInterval, sessionActivated: Bool = false) {
         guard startGeneration == generation else { (try? result.get())?.source.stop(); return }
+        if case .success = result, !engine.isRunning, !sessionActivated {
+            // The start stays pending meanwhile: a pause, skip or seek is
+            // handled like one that arrives while the track is loading.
+            Task {
+                await self.activateSession()
+                self.finishStart(generation: generation, plan: planned, result: result, startOffset: startOffset,
+                                 isNewTrack: isNewTrack, previousPosition: previousPosition, sessionActivated: true)
+            }
+            return
+        }
         startPending = false
         pendingIsNewTrack = false
         let track = planned.track
@@ -665,7 +676,6 @@ final class AudioEnginePlayer: NSObject, PlayerEngine, ObservableObject, AudioSp
 
     /// Attaches a source to a chain and (normally) starts the node.
     private func play(_ track: Track, source: StreamingAudioSource, on chain: Chain, startOffset: TimeInterval, startNode: Bool) {
-        activateSession()
         chain.source?.stop()
         chain.source = source
         chain.startOffset = startOffset
@@ -692,10 +702,10 @@ final class AudioEnginePlayer: NSObject, PlayerEngine, ObservableObject, AudioSp
         source.beginScheduling(
             on: chain.player,
             onStarving: { [weak self] isStarving in
-                DispatchQueue.main.async { self?.chainStarving(chain, generation: generation, isStarving) }
+                DispatchQueue.main.async { [weak self] in self?.chainStarving(chain, generation: generation, isStarving) }
             },
             onEnd: { [weak self] end in
-                DispatchQueue.main.async { self?.chainFinished(chain, generation: generation, end) }
+                DispatchQueue.main.async { [weak self] in self?.chainFinished(chain, generation: generation, end) }
             }
         )
     }
@@ -901,7 +911,8 @@ final class AudioEnginePlayer: NSObject, PlayerEngine, ObservableObject, AudioSp
     }
 
     @MainActor
-    private func startIncoming(generation: Int, fadeGeneration: Int, next: Track, opened: OpenedTrack?, overlap: TimeInterval) {
+    private func startIncoming(generation: Int, fadeGeneration: Int, next: Track, opened: OpenedTrack?, overlap: TimeInterval,
+                               sessionActivated: Bool = false) {
         guard transition == .crossfading, startGeneration == generation, crossfadeGeneration == fadeGeneration else {
             opened?.source.stop()
             return
@@ -913,6 +924,14 @@ final class AudioEnginePlayer: NSObject, PlayerEngine, ObservableObject, AudioSp
             let outgoingEnded = outgoingEndedDuringTransition
             cancelTransition()
             if outgoingEnded { trackFinished() }
+            return
+        }
+        if !engine.isRunning, !sessionActivated {
+            Task {
+                await self.activateSession()
+                self.startIncoming(generation: generation, fadeGeneration: fadeGeneration, next: next, opened: opened,
+                                   overlap: overlap, sessionActivated: true)
+            }
             return
         }
         let source = opened.source
@@ -1024,7 +1043,6 @@ final class AudioEnginePlayer: NSObject, PlayerEngine, ObservableObject, AudioSp
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             // The audio server restarted: the session configuration is gone.
-            self.sessionActivated = false
             try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
             self.engine.stop()
             self.recoverFromEngineStop(reason: "media services reset")
@@ -1271,13 +1289,10 @@ final class AudioEnginePlayer: NSObject, PlayerEngine, ObservableObject, AudioSp
         return startGeneration
     }
 
+    /// The caller has just activated the session (`activateSession`): the
+    /// engine can only start against an active one.
     private func startEngineIfNeeded() {
         guard !engine.isRunning else { return }
-        // The engine only stops underneath us after an interruption, a route
-        // change or a media-services reset — all of which can leave the
-        // session inactive, so the cached "activated" flag cannot be trusted.
-        sessionActivated = false
-        activateSession()        // engine can only start against an active session
         engine.prepare()         // re-evaluate the output format now the session is active
         do {
             try engine.start()
@@ -1290,14 +1305,28 @@ final class AudioEnginePlayer: NSObject, PlayerEngine, ObservableObject, AudioSp
         }
     }
 
-    private func activateSession() {
-        guard !sessionActivated else { return }
-        let session = AVAudioSession.sharedInstance()
-        // Normally set at launch; without it the silent switch mutes the
-        // music, so make sure in case that failed.
-        if session.category != .playback { try? session.setCategory(.playback, mode: .default) }
-        do { try session.setActive(true); sessionActivated = true }
-        catch { log.error("setActive failed: \(error.localizedDescription, privacy: .public)") }
+    private static let sessionQueue = DispatchQueue(label: "dev.djtobi.jellyamp.audio-session", qos: .userInitiated)
+
+    /// Needed before every start of the engine, not just the first: it only
+    /// stops underneath us after an interruption, a route change or a
+    /// media-services reset, all of which can leave the session inactive.
+    ///
+    /// `setActive` waits for the audio server, which can take long enough to
+    /// freeze the interface, so it never runs on the main thread. (The
+    /// asynchronous `activate(options:)` exists from iOS 27 only.)
+    private func activateSession() async {
+        let log = self.log
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            Self.sessionQueue.async {
+                let session = AVAudioSession.sharedInstance()
+                // Normally set at launch; without it the silent switch mutes
+                // the music, so make sure in case that failed.
+                if session.category != .playback { try? session.setCategory(.playback, mode: .default) }
+                do { try session.setActive(true) }
+                catch { log.error("setActive failed: \(error.localizedDescription, privacy: .public)") }
+                continuation.resume()
+            }
+        }
     }
 
     // MARK: - Ticker

@@ -230,6 +230,10 @@ Motion is requested, and is re-installed after engine restarts.
   or `play()` finding the engine stopped after an interruption): the current
   track is rebuilt at its position through the seek path, which restarts the
   engine and re-activates the session.
+- **Audio session**: activated before every engine start, on its own queue and
+  never on the main thread (`setActive` can block long enough to freeze the
+  interface). The start stays pending meanwhile, so a pause, skip or seek is
+  treated as if the track were still loading (engine-sim S30).
 - **Interruptions / route loss**: `SystemMediaController` pauses; it resumes
   when the system says so.
 - **Now Playing info**: elapsed time is pushed only when the real position

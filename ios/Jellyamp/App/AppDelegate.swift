@@ -11,7 +11,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         // Shortcuts automation, CarPlay connecting — must not silence
         // whatever other app is playing: only set the category then. The
         // engine activates the session itself right before it starts
-        // (`AudioEnginePlayer.startEngineIfNeeded`), so playback started by
+        // (`AudioEnginePlayer.activateSession`), so playback started by
         // an intent or from the car still works.
         configureAudioSession(activate: application.applicationState != .background)
         return true
@@ -36,8 +36,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
             // during its own init, sees an active session with a valid
             // hardware output format (otherwise the engine's first start can
             // fail to render). After a background launch the engine gets the
-            // same through `startEngineIfNeeded`, which activates the session
-            // and prepares the engine again before starting it.
+            // same through `activateSession` and `startEngineIfNeeded`, which
+            // prepares the engine again before starting it.
             try session.setActive(true)
         } catch {
             // Expected during a phone call, for one. Not fatal: the engine

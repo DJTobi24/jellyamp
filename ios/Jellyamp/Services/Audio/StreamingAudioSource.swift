@@ -117,7 +117,7 @@ final class StreamingAudioSource: @unchecked Sendable {
 
     private func waitForFirstBuffer() async -> PlaybackFailure? {
         await withCheckedContinuation { continuation in
-            queue.async {
+            queue.async { [self] in
                 self.opening = continuation
                 self.producer.onProgress = { [weak self] in
                     self?.lastProgress = .now()
