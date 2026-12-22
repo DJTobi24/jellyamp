@@ -27,7 +27,8 @@ MAX_CONSECUTIVE_NETWORK_ERRORS = 5
 
 # Answers that say something about the server (or a proxy in front of it), not
 # about the requested track: Jellyfin sends 503 to everything while it starts.
-SERVER_LEVEL_STATUS = frozenset({401, 403, 429, 502, 503, 504})
+# 504 is not one of them: like a read timeout, it is one transcode taking long.
+SERVER_LEVEL_STATUS = frozenset({401, 403, 429, 502, 503})
 
 LIBRARY_TOTAL_KEY = "library_total"
 
