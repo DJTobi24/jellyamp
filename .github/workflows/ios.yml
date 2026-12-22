@@ -64,10 +64,19 @@ jobs:
         include:
           - { runner: macos-26, suffix: "" }
           - { runner: xcode-27, suffix: ", Xcode 27" }
+          # GitHub at times has no Apple-silicon machine for hours, and a job
+          # that waits too long is dropped. Intel Macs are usually free.
+          - { runner: macos-15-intel, suffix: ", Intel" }
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 45
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v7
+      - name: Use Xcode 26 on the Intel runner
+        # Its default Xcode has an older SDK than the app needs.
+        if: matrix.runner == 'macos-15-intel'
+        run: |
+          xcode="$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)"
+          echo "DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"
       - name: Install XcodeGen
         run: brew install xcodegen
       - name: Generate project
