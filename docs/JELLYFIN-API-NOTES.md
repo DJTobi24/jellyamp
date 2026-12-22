@@ -1,8 +1,10 @@
 # Jellyfin API Notes
 
 What `JellyfinBackend` asks a Jellyfin server and what the server really
-answers. Everything here was measured against **Jellyfin 10.10.7** holding the
-synthetic library from `scripts/dev-jellyfin/` and is pinned by tests:
+answers. Everything here was measured with the synthetic library from
+`scripts/dev-jellyfin/`, first on **Jellyfin 10.10.7**, then on **10.11.11** and
+**12.4**. Where nothing else is said the three behave the same; what changed is
+collected in [Version differences](#version-differences). Pinned by tests:
 
 - `ios/Packages/JellyfinBackend/Tests/JellyfinLiveTests` — runs the whole API
   surface against a real server (how to run: [Live tests](#live-tests));
@@ -18,6 +20,31 @@ is cheap to keep as a fallback, the code keeps it.
 `JellyfinBackend` talks REST directly (`JellyfinSession.request`); it does not
 use jellyfin-sdk-swift.
 
+## Version differences
+
+One client serves all three; nothing asks for the server's version.
+
+| Topic | 10.10.7 | 10.11.11 | 12.4 | What the client does |
+|---|---|---|---|---|
+| `api_key=` in the URL | works | works | **401, empty body** | sends `ApiKey=`, which all three take |
+| `X-Emby-Token`, `X-MediaBrowser-Token`, `X-Emby-Authorization`, `Authorization: Emby …` | work | work | **ignored** | only ever sends `Authorization: MediaBrowser …, Token="…"` |
+| `/Items/Filters` without `parentId` | all years and genres | same | **always empty** | asks per music library from `/UserViews` |
+| `/Items/Latest?includeItemTypes=MusicAlbum` | the newest albums | **one album**, whatever the limit | the newest albums | does not use it; `/Items` sorted by `DateCreated` |
+| `DateCreated` of an album | date of the folder | when the scan found the folder | same as 10.11 | nothing; tracks keep the date of the file everywhere |
+| Adding a track a playlist already has | ignored | ignored | **a second copy with the same `PlaylistItemId`**; removing one removes both | leaves out what is already in the playlist |
+| Playlist `Move/{newIndex}` | off by one | correct | correct | read-back, see [Reordering](#reordering) |
+| `Move` of an unknown entry | 500 | 204 | 204 | same |
+| Item ID `0…01` | 404 | **500** (a placeholder row in the database) | 404 | never asks for it |
+| MP3 transcode, `audioSampleRate=44100` | 48 kHz | 48 kHz | 44.1 kHz | reads the rate from the stream |
+| Adding a library while a scan is running | scanned | scanned | **stays empty** | `up.sh` waits, then starts the scan itself |
+
+Legacy authorization is a server setting (`EnableLegacyAuthorization`). It is on
+by default up to 10.11; the upgrade to 12 runs a migration
+(`DisableLegacyAuthorization`) that turns it off. This is why the app browsed a
+current server but played nothing: API calls use the header, only stream and
+download URLs carried `api_key=`. On all versions the header is read first and
+`ApiKey=` counts only if the header has no token.
+
 ## Findings (what the code assumed vs. what the server does)
 
 Each of these was a bug the live suite exposed; all are fixed.
@@ -26,13 +53,13 @@ Each of these was a bug the live suite exposed; all are fixed.
 |---|---|---|---|
 | 1 | Albums/playlists carry `ChildCount` | Only with `fields=ChildCount`; every album had `trackCount == nil` | `ChildCount` is in `defaultFields` |
 | 2 | `/Artists/AlbumArtists` items carry `Genres` | Only with `fields=Genres` (the call sent no `fields`) | artist lists go through the common `fields=` |
-| 3 | `/Items/Latest` returns full albums | No `Genres` without `fields=`; `ChildCount` is **0 for every album**, with or without `fields` | `fields=` sent; `ChildCount 0` maps to `trackCount == nil` |
+| 3 | `/Items/Latest` returns full albums | No `Genres` without `fields=`; `ChildCount` is **0 for every album**, with or without `fields` (10.10, 10.11) | not used any more (see above); `ChildCount 0` still maps to `trackCount == nil` |
 | 4 | "Appears on" = `contributingArtistIds=X&excludeArtistIds=X` | That combination is **always empty** | `contributingArtistIds=X` alone (it already excludes the artist's own albums) |
 | 5 | `/Items?ids=<id>` answers that item or nothing | An `ids` value that is not a GUID is dropped and the **unfiltered** query answered: the user's root folders "Music" and "Playlists". `artist(id:)` returned an artist called "Music" | answers are matched against the requested ID and item type |
 | 6 | Tracks of an album = `parentId=<album>` | `parentId` is the *folder*; an unknown ID is **400** (not an empty list), and tracks in disc sub-folders are not children of the album | `albumIds=<album>&recursive=true`, sorted `ParentIndexNumber,IndexNumber,SortName` |
 | 7 | Any number of comma-joined IDs fits in a URL | **414** between 200 IDs (6.6 kB, fine) and 400 IDs (13 kB) | `tracks(byIDs:)`, playlist add/remove batch 100 IDs per request; `createPlaylist` sends a JSON body |
 | 8 | `URLQueryItem` encodes everything that needs encoding | A literal `+` reaches Jellyfin as a **space** (search "AC+DC" → "AC DC", playlist "A+B" → "A B") | `+` is sent as `%2B` |
-| 9 | `POST /Playlists/{id}/Items/{entry}/Move/{n}` moves the entry to `n` | Off by one in both directions, see [Playlists](#playlists) | read back + corrective moves |
+| 9 | `POST /Playlists/{id}/Items/{entry}/Move/{n}` moves the entry to `n` | Off by one in both directions on 10.10, see [Playlists](#playlists) | read back + corrective moves |
 | 10 | Favorites via `/Users/{uid}/FavoriteItems/{id}` | Works, but is undocumented legacy since 10.9; the schema only has `/UserFavoriteItems/{id}?userId=` | new route, legacy as fallback on 404 |
 | 11 | Instant mix returns `limit` distinct tracks | For a track seed: the seed first, then a mix that **contains the seed again**, `limit + 1` items | de-duplicated, cut to `limit` |
 | 12 | `startTimeTicks` seeks a transcode URL | On the HLS URL the builder produces, every segment then fails with **400 "StartTimeTicks is not allowed"** | `url(_:seekingTo:)` leaves `.m3u8` URLs alone; `progressiveTranscodeURL` added for real `startTimeTicks` seeking |
@@ -48,7 +75,7 @@ All calls in the package map HTTP status the same way (`JellyfinError.init?(http
 
 | Status | Error | When the real server sends it |
 |---|---|---|
-| 401 | `.unauthorized` | token missing, expired or revoked — for **every** endpoint, including stream URLs (`api_key=`) |
+| 401 | `.unauthorized` | token missing, expired or revoked — for **every** endpoint, including file, download and HLS URLs (exception: [progressive streams](#streaming)). On 12 also a valid token sent the legacy way |
 | 404 | `.notFound` | unknown item/playlist (`/Items/{id}/Similar`, `/InstantMix`, `/Playlists/{id}/…`, `/UserFavoriteItems/{id}`, `DELETE /Items/{id}`) |
 | other | `.serverError(status:)` | 400 malformed GUID in a path or unknown `parentId`; 414 URL too long; 500 from the playlist move (below). Not observed but to be expected: 403 when the user's policy forbids the action |
 | — | `.invalidResponse` | 2xx whose body is not the expected JSON (captive portal, proxy error page) |
@@ -89,8 +116,12 @@ each other out; `JellyfinSession.deviceID` must be unique per install.
 - Genres: `GET /MusicGenres` (marked deprecated in the schema, still the only
   one that works: `GET /Genres` returns nothing for a music library). Tracks of
   a genre: `genreIds=<id>`; `genres=` takes *names*, pipe-delimited.
-- Recently added: `GET /Items/Latest?includeItemTypes=MusicAlbum` — a bare JSON
-  array, not the `{Items: []}` envelope.
+- Recently added: `GET /Items?includeItemTypes=MusicAlbum&sortBy=DateCreated,SortName&sortOrder=Descending`.
+  Not `/Items/Latest` (a bare JSON array): 10.11 answers a single album, and by
+  a default user setting it leaves out albums that were played completely.
+- Years of the library (decade stations): `GET /Items/Filters?includeItemTypes=Audio&parentId=<library>`,
+  once per library with `CollectionType` `music` (or none: mixed content) in
+  `GET /UserViews`.
 - Recently played: `sortBy=DatePlayed&sortOrder=Descending&filters=IsPlayed`.
 - Top tracks: `artistIds=&sortBy=PlayCount,SortName&sortOrder=Descending`. With
   no plays at all this is simply name-descending.
@@ -113,9 +144,11 @@ each other out; `JellyfinSession.deviceID` must be unique per install.
 
 - Create: `POST /Playlists` with JSON body `{Name, Ids, UserId, MediaType: "Audio"}`.
 - Items: `GET /Playlists/{id}/Items` — each with `PlaylistItemId` (the entry
-  ID). On 10.10 the entry ID **equals the item ID**, and a playlist holds a
-  track **at most once**: adding an ID that is already in it is silently
-  ignored (so "add" can leave the count unchanged).
+  ID). The entry ID **equals the item ID**, so two copies of a track cannot be
+  told apart. Up to 10.11 a playlist holds a track **at most once**: adding an
+  ID that is already in it is silently ignored. 12 adds the copy, and removing
+  one removes both. The client therefore skips tracks that are already in the
+  playlist, on every version (so "add" can leave the count unchanged).
 - Add: `POST /Playlists/{id}/Items?ids=` (query only, batched). Remove:
   `DELETE /Playlists/{id}/Items?entryIds=` (unknown entry IDs are ignored, 204).
 - Rename: `POST /Playlists/{id}` with `{"Name": …}`. Cover:
@@ -126,7 +159,9 @@ each other out; `JellyfinSession.deviceID` must be unique per install.
 
 ### Reordering
 
-`POST /Playlists/{id}/Items/{entryId}/Move/{newIndex}` on 10.10.7, measured on
+10.11.11 and 12.4 put the entry where they are told (`newIndex` = n lands at the
+end, n + 1 is a 500). `POST /Playlists/{id}/Items/{entryId}/Move/{newIndex}` on
+10.10.7, measured on
 a five-entry playlist (row: old index, column: `newIndex`, cell: where the
 entry ends up):
 
@@ -178,7 +213,8 @@ are lost — run it again. `scripts/dev-jellyfin/up.sh` does all of this.
 ## Streaming
 
 `StreamURLBuilder` URLs, fetched without an `Authorization` header (auth is
-`api_key=` in the URL; without it: 401):
+`ApiKey=` in the URL; without it: 401). `MediaLiveTests` downloads from each of
+them, for mp3, flac, m4a and ogg sources, and looks at the bytes:
 
 - **Direct play** `GET /Items/{id}/File`: the original bytes, `Accept-Ranges:
   bytes`, 206 with `Content-Range` for range requests, correct `Content-Type`
@@ -188,7 +224,7 @@ are lost — run it again. `scripts/dev-jellyfin/up.sh` does all of this.
   with the file name.
 - **HLS transcode** `GET /Audio/{id}/main.m3u8?audioCodec=aac&audioBitRate=…`:
   a VOD playlist of the whole track in 3 s MPEG-TS segments (`video/mp2t`),
-  whose segment URLs repeat the query (including `api_key`). Works from mp3,
+  whose segment URLs repeat the query (including `ApiKey`). Works from mp3,
   flac, m4a and ogg sources. Seeking is the player's job. **Never add
   `startTimeTicks`** (finding 12).
 - **Progressive transcode** `GET /Audio/{id}/stream.{container}`
@@ -196,6 +232,14 @@ are lost — run it again. `scripts/dev-jellyfin/up.sh` does all of this.
   `stream.aac`), not byte-seekable; `startTimeTicks` makes it start at that
   position (a request at 20 s of a 30 s track returns a third of the bytes).
   This is the URL for a player that reads a byte stream itself.
+  - Chunked, no `Content-Length`, `Accept-Ranges: none`. A `Range` header is
+    **ignored**: the answer is 200 with the whole stream, never 206.
+  - It asks for **no token at all**, on any version (the only audio route
+    that does not), so a working `stream.mp3` proves nothing about the others.
+  - `stream.mp3` is capped at **256 kb/s**, also when 320 000 is asked for. The
+    sample rate is only honoured by 12; before, everything above 24 kHz comes
+    out as 48 kHz. Take both from the stream, not from the request.
+  - `HEAD` is 200.
 - A transcode keeps an ffmpeg job alive until the client reports
   `Sessions/Playing/Stopped` or calls
   `DELETE /Videos/ActiveEncodings?deviceId=&playSessionId=`.
@@ -254,18 +298,30 @@ played; `DELETE /UserPlayedItems/{id}` resets the count to 0.
 ## Live tests
 
 ```sh
-scripts/dev-jellyfin/up.sh        # Jellyfin 10.10.7 + library + user demo/demo on :8096
+scripts/dev-jellyfin/up.sh        # Jellyfin 12.4 + library + user demo/demo on :8096
 cd ios/Packages/JellyfinBackend
 JELLYFIN_TEST_URL=http://localhost:8096 JELLYFIN_TEST_USER=demo JELLYFIN_TEST_PASSWORD=demo \
-  swift test --filter JellyfinLiveTests
+  swift test
 # or in the Swift container:
 docker run --rm --network host -v "$PWD/../../..":/w -w /w/ios/Packages/JellyfinBackend \
   -e JELLYFIN_TEST_URL=http://localhost:8096 -e JELLYFIN_TEST_USER=demo -e JELLYFIN_TEST_PASSWORD=demo \
-  swift:6.0 swift test --filter JellyfinLiveTests
+  swift:6.4 swift test
+# another version next to it:
+JELLYFIN_IMAGE=jellyfin/jellyfin:10.11.11 JELLYFIN_DEV_PORT=8098 JELLYFIN_DEV_NAME=jf1011 \
+  JELLYFIN_DEV_STATE=/tmp/jf1011 scripts/dev-jellyfin/up.sh
 ```
 
+The variables switch on `JellyfinLiveTests` and the opt-in tests of
+`JellyfinBackendTests` (sign-in, Quick Connect, playback, browsing, lookups).
 Without the three variables every live test is skipped. The suite expects the
 library `scripts/dev-jellyfin/make-library.py` generates (`Library` in
 `LiveSupport.swift` mirrors its `ALBUMS` table — change both together) with
 the loudness scan done. It creates only what it deletes again and can share a
-server with other clients. CI runs it in `core-linux.yml` (`jellyfin-live`).
+server with other clients. CI runs it in `core-linux.yml` (`jellyfin-live`)
+against 10.10.7, 10.11.11 and 12.4; a change to the client has to pass on all
+three.
+
+The demo backend (`ios/Packages/JellyfinDemo`) imitates 12.4 where that is the
+strict choice: it refuses every legacy form of authorization, answers
+`/Items/Filters` only for a library, and `HEAD` on a file with 405. It is
+stricter than any server in one point: `/Audio/{id}/stream.…` needs the token.
