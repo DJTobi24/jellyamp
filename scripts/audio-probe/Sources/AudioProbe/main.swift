@@ -97,7 +97,7 @@ await plays("mp3_mono.mp3 (both sides)", .file(fixtures.appendingPathComponent("
 
 print("— difficult servers")
 await plays("ApiKey in the URL, no header", remote("mp3_cbr.mp3", query: "?ApiKey=probe-token"), file: "mp3_cbr.mp3")
-await plays("connection drops twice", remote("flac24_96.flac", mode: "cut"), file: "flac24_96.flac")
+await plays("connection drops twice", remote("flac24_96.flac", mode: "cut"), file: "flac24_96.flac", tolerance: 0.02)
 await plays("slow line (64 KiB/s for 176 KiB/s of WAV)", remote("wav16.wav", mode: "slow"), file: "wav16.wav", tolerance: 0.4)
 await plays("server ignores Range", remote("mp3_cbr.mp3", mode: "norange"), file: "mp3_cbr.mp3")
 await plays("server ignores Range, from 1.5 s", remote("mp3_cbr.mp3", mode: "norange"), file: "mp3_cbr.mp3", start: 1.5, expected: 1.5, tolerance: 0.3)

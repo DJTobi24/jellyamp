@@ -45,9 +45,12 @@ struct Measurement {
     var leftHz: Double
     var rightHz: Double
 
-    /// Audible time = blocks louder than -46 dBFS. Frequency = full waves
-    /// between the first and the last one, so audio missing in the middle or
-    /// played twice shows as a wrong pitch. A wave counts once it swings past
+    /// Audible time = blocks louder than -46 dBFS, less every stretch of
+    /// silence in them (32 samples; the tone never stays near zero that
+    /// long): the pause while a source runs dry is not audio, and half a
+    /// block of it at each edge used to read as a pitch 1 to 6 Hz too low.
+    /// Missing audio shows in the time. Frequency = full waves between the
+    /// first and the last one. A wave counts once it swings past
     /// ±0.05: noise around zero (MP3 encoder padding) is not a wave.
     init(_ rig: Rig) {
         func audible(_ samples: [Float]) -> [Float] {
@@ -57,6 +60,17 @@ struct Measurement {
                 let block = samples[index..<min(index + 1024, samples.count)]
                 if (block.map(abs).max() ?? 0) > 0.005 { kept.append(contentsOf: block) }
                 index += 1024
+            }
+            return withoutSilence(kept)
+        }
+        func withoutSilence(_ samples: [Float]) -> [Float] {
+            var kept: [Float] = []
+            var silence: [Float] = []
+            for sample in samples {
+                if abs(sample) < 0.0005 { silence.append(sample); continue }
+                if silence.count < 32 { kept.append(contentsOf: silence) }
+                silence.removeAll(keepingCapacity: true)
+                kept.append(sample)
             }
             return kept
         }
@@ -77,6 +91,6 @@ struct Measurement {
     }
 
     var text: String {
-        String(format: "%.2f s audible, peak %.2f, L %.0f Hz, R %.0f Hz", audibleSeconds, peak, leftHz, rightHz)
+        String(format: "%.3f s audible, peak %.2f, L %.0f Hz, R %.0f Hz", audibleSeconds, peak, leftHz, rightHz)
     }
 }
