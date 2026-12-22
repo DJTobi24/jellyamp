@@ -10,7 +10,8 @@
 #   JELLYFIN_API_KEY=<key for jellyamp-server>  JELLYFIN_USER_ID=<id>
 #
 # Knobs (all optional):
-#   JELLYFIN_IMAGE           image to run (default jellyfin/jellyfin:10.10.7)
+#   JELLYFIN_IMAGE           image to run (default jellyfin/jellyfin:12.4; the
+#                            client is tested against 10.10.7, 10.11.11 and 12.4)
 #   JELLYFIN_DEV_PORT        host port (default 8096)
 #   JELLYFIN_DEV_STATE       state dir: config, cache, music, env file
 #   JELLYFIN_DEV_NAME        container name (default jellyamp-dev-jellyfin);
@@ -37,7 +38,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 STATE="${JELLYFIN_DEV_STATE:-${TMPDIR:-/tmp}/jellyamp-dev-jellyfin}"
 PORT="${JELLYFIN_DEV_PORT:-8096}"
-IMAGE="${JELLYFIN_IMAGE:-jellyfin/jellyfin:10.10.7}"
+IMAGE="${JELLYFIN_IMAGE:-jellyfin/jellyfin:12.4}"
 NAME="${JELLYFIN_DEV_NAME:-jellyamp-dev-jellyfin}"
 EXTERNAL_URL="${JELLYFIN_DEV_URL:-}"
 MEDIA_PATH="${JELLYFIN_DEV_MEDIA_PATH:-/media/music}"
@@ -70,6 +71,8 @@ if [[ -z "$EXTERNAL_URL" ]] && ! docker ps --format '{{.Names}}' | grep -qx "$NA
     "$IMAGE" >/dev/null
 fi
 
+server_log() { [[ -z "$EXTERNAL_URL" ]] && docker logs --tail 40 "$NAME" >&2 || true; }
+
 echo -n "waiting for Jellyfin at $URL"
 READY=0
 for _ in $(seq 1 180); do
@@ -79,7 +82,7 @@ done
 echo
 if [[ "$READY" != 1 ]]; then
   echo "Jellyfin did not come up at $URL" >&2
-  [[ -z "$EXTERNAL_URL" ]] && docker logs --tail 40 "$NAME" >&2 || true
+  server_log
   exit 1
 fi
 
@@ -95,6 +98,23 @@ api() { # method path [json-body] [token]
   fi
 }
 json() { python3 -c "import json,sys; d=json.load(sys.stdin); print($1)"; }
+tracks() { # python expression over the list of probed Audio items -> stdout
+  api GET "/Items?includeItemTypes=Audio&recursive=true&limit=1000&userId=$USER_ID" '' "$TOKEN" \
+    | json "(lambda items: $1)([i for i in d[\"Items\"] if i.get(\"AlbumId\")])"
+}
+task() { # task key, python expression over the task object `t` -> stdout
+  api GET /ScheduledTasks '' "$TOKEN" | json "(lambda t: $2)([t for t in d if t[\"Key\"]==\"$1\"][0])"
+}
+run_task() { # task key. A task that started by itself in the meantime is a 500: just as well.
+  api POST "/ScheduledTasks/Running/$(task "$1" 't["Id"]')" '' "$TOKEN" 2>/dev/null || true
+}
+wait_for_task() { # task key, seconds; status 1 if it is still running then
+  local deadline=$((SECONDS + $2))
+  while [[ "$(task "$1" 't["State"]')" != "Idle" ]]; do
+    [[ "$SECONDS" -ge "$deadline" ]] && return 1
+    echo -n "."; sleep 1
+  done
+}
 
 if [[ "$(api GET /System/Info/Public | json 'd.get("StartupWizardCompleted")')" != "True" ]]; then
   echo "completing startup wizard"
@@ -111,51 +131,52 @@ TOKEN="$(echo "$LOGIN" | json 'd["AccessToken"]')"
 USER_ID="$(echo "$LOGIN" | json 'd["User"]["Id"]')"
 
 if [[ "$(api GET /Library/VirtualFolders '' "$TOKEN" | json 'len(d)')" == "0" ]]; then
+  # Completing the wizard starts a library scan of its own. Let it finish
+  # first: Jellyfin 12 drops the scan request of a library that is added while
+  # a scan is running, and the running one no longer looks at the new folder —
+  # the library then stays empty for good. For the same reason the scan is not
+  # left to `refreshLibrary=true` here but started (and restarted) below.
+  wait_for_task RefreshLibrary 60 || true
   echo "adding music library"
   # Default fetchers on purpose. Switching the remote metadata fetchers off
   # (TypeOptions with empty MetadataFetchers) also switches off the artist
   # refresh that aggregates genres from the albums, so artists would come back
   # with `Genres: []` — unlike any real server. Lookups for the made-up
   # artists are kept from succeeding by JELLYFIN_DEV_OFFLINE instead.
-  api POST "/Library/VirtualFolders?name=Music&collectionType=music&refreshLibrary=true" \
+  api POST "/Library/VirtualFolders?name=Music&collectionType=music&refreshLibrary=false" \
     "{\"LibraryOptions\":{\"PathInfos\":[{\"Path\":\"$MEDIA_PATH\"}]}}" "$TOKEN"
 fi
 
-tracks() { # python expression over the list of probed Audio items -> stdout
-  api GET "/Items?includeItemTypes=Audio&recursive=true&limit=1000&userId=$USER_ID" '' "$TOKEN" \
-    | json "(lambda items: $1)([i for i in d[\"Items\"] if i.get(\"AlbumId\")])"
-}
-task() { # task key, python expression over the task object `t` -> stdout
-  api GET /ScheduledTasks '' "$TOKEN" | json "(lambda t: $2)([t for t in d if t[\"Key\"]==\"$1\"][0])"
-}
 without_gain() { # number of tracks + albums that have no NormalizationGain yet
   api GET "/Items?includeItemTypes=Audio,MusicAlbum&recursive=true&limit=2000&userId=$USER_ID" '' "$TOKEN" \
     | json 'len([i for i in d["Items"] if i.get("NormalizationGain") is None])'
 }
 
 EXPECTED="$(find "$STATE/music" -type f \( -name '*.mp3' -o -name '*.flac' -o -name '*.m4a' -o -name '*.ogg' \) | wc -l)"
-echo -n "waiting for library scan ($EXPECTED tracks)"
+echo -n "scanning the library ($EXPECTED tracks)"
+# Judge only by a scan that has finished: the tracks show up long before that,
+# while albums are still being renamed from their folder name ("Quarry Songs
+# (1978)") to their tag name and artists, genres and images are still being
+# linked. A finished scan that did not find everything will not find it later
+# either, so ask for another one instead of waiting; after three, give up.
 COUNT=0
-for _ in $(seq 1 180); do
-  # Count only tracks whose tags were already probed (they have an album).
+for attempt in 1 2 3 4; do
+  if ! wait_for_task RefreshLibrary 120; then
+    echo; echo "the library scan is still running after two minutes" >&2
+    server_log
+    exit 1
+  fi
   COUNT="$(tracks 'len(items)')"
-  [[ "$COUNT" -ge "$EXPECTED" ]] && break
-  echo -n "."; sleep 2
+  [[ "$COUNT" -ge "$EXPECTED" || "$attempt" == 4 ]] && break
+  run_task RefreshLibrary
+  sleep 1
 done
 echo " $COUNT"
 if [[ "$COUNT" -lt "$EXPECTED" ]]; then
-  echo "library scan incomplete: $COUNT of $EXPECTED tracks" >&2
+  echo "library scan incomplete: $COUNT of $EXPECTED tracks after 3 scans" >&2
+  server_log
   exit 1
 fi
-# The tracks show up long before the scan is done: albums are still being
-# renamed from their folder name ("Quarry Songs (1978)") to their tag name and
-# artists, genres and images are still being linked. Wait for the scan task.
-echo -n "waiting for the scan task to finish"
-for _ in $(seq 1 180); do
-  [[ "$(task RefreshLibrary 't["State"]')" == "Idle" ]] && break
-  echo -n "."; sleep 2
-done
-echo
 
 # Loudness. Jellyfin only fills `NormalizationGain` (tracks and albums) when
 # the library has "LUFS scan" enabled AND the "Audio Normalization" scheduled
@@ -181,19 +202,18 @@ for folder in json.load(sys.stdin):
   fi
   MISSING="$(without_gain)"
   if [[ "$MISSING" != "0" ]]; then
-    TASK_ID="$(task AudioNormalization 't["Id"]')"
     echo -n "measuring loudness ($MISSING items)"
-    for _ in $(seq 1 180); do
-      if [[ "$(task AudioNormalization 't["State"]')" == "Idle" ]]; then
-        MISSING="$(without_gain)"
-        [[ "$MISSING" == "0" ]] && break
-        api POST "/ScheduledTasks/Running/$TASK_ID" '' "$TOKEN"
-      fi
-      echo -n "."; sleep 2
+    for _ in 1 2 3; do
+      run_task AudioNormalization
+      sleep 1
+      wait_for_task AudioNormalization 90 || break
+      MISSING="$(without_gain)"
+      [[ "$MISSING" == "0" ]] && break
     done
     echo
     if [[ "$MISSING" != "0" ]]; then
       echo "loudness scan incomplete: $MISSING items without NormalizationGain" >&2
+      server_log
       exit 1
     fi
   fi
