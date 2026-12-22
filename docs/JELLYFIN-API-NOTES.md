@@ -154,6 +154,11 @@ each other out; `JellyfinSession.deviceID` must be unique per install.
 - Rename: `POST /Playlists/{id}` with `{"Name": …}`. Cover:
   `POST /Items/{id}/Images/Primary`, `Content-Type: image/jpeg`, body =
   **base64 text** of the JPEG. Delete: `DELETE /Items/{id}` (second time: 404).
+- Creating a playlist queues a metadata refresh too. A **rename** sent before it
+  ends answers 204 and is then silently undone. Measured on 10.10.7 and 12.4:
+  lost 6 of 6 times 0 and 50 ms after creation, never from 150 ms on; a loaded
+  server takes longer. Tracks **appended** right after creation were never lost
+  (48 of 48), so creating a long playlist in batches is safe.
 - A new playlist reports `RunTimeTicks: 0` and the duration lags behind
   changes; the app should sum track durations itself.
 

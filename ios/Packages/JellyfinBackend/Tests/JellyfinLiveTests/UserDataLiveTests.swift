@@ -132,6 +132,11 @@ final class UserDataLiveTests: LiveTestCase {
         let name = uniqueName()
         var playlistID = ""
         try await withPlaylist(name: name, itemIDs: voltage.prefix(3).map(\.id)) { id in
+            // Creating a playlist queues a metadata refresh on the server that
+            // writes the first name back when it ends (about 0.1 s later, more
+            // on a busy machine). Nobody renames that fast, but this test does.
+            try await Task.sleep(nanoseconds: 3_000_000_000)
+
             playlistID = id
             XCTAssertFalse(id.isEmpty)
 
