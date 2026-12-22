@@ -262,7 +262,8 @@ Motion is requested, and is re-installed after engine restarts.
 ## Not yet
 
 - **Sample-accurate gapless.** Same-album joins are end-to-start with a new
-  source on the same chain; there is a short gap while it opens. `GaplessPlan`
+  source on the same chain. It is opened up to ten seconds ahead, so nothing
+  is loaded at the join, but the hand-over is not sample-accurate. `GaplessPlan`
   and `SilenceTrimmer` (Core) are the pieces a pre-scheduled join would use.
 - **Media-services reset** reuses the existing `AVAudioEngine` instance.
 - **AirPlay 2 buffered playback**: output goes through normal session

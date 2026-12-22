@@ -30,7 +30,8 @@ it does not mean "verified by ear on a device".
   album), 10-band EQ with built-in presets, loudness leveling from
   `NormalizationGain` tags
 - 🟡 Gapless: **near-gapless, not sample-accurate**. Album tracks are joined
-  end to start without a fade, with a short gap while the next source opens
+  end to start without a fade; the next track is opened ahead, what is left
+  is the hand-over between two sources
   ([AUDIO-ENGINE.md](AUDIO-ENGINE.md#not-yet))
 - ✅ Now Playing: large artwork, blurred background, queue with history, mini
   player, quality badge
@@ -92,9 +93,6 @@ it does not mean "verified by ear on a device".
 Playback ([AUDIO-ENGINE.md](AUDIO-ENGINE.md#not-yet)):
 
 - No sample-accurate gapless playback.
-- Seeking in direct-played MP4/M4A (and possibly FLAC) files can fail; the
-  track then keeps playing at the old position.
-- A network drop in the middle of a track ends the track.
 - AirPlay uses normal session routing, not AirPlay 2 buffered playback.
 - No custom EQ presets.
 - Jellyfin counts a play when a track starts, so a skipped track counts as
@@ -153,8 +151,7 @@ Roughly in order of value:
 3. CarPlay: request the entitlement, test on a head unit, switch it on.
 4. Mood and style stations; similar tracks and sonic
    similar artists on their screens.
-5. Reliable seeking in MP4/FLAC direct play; resume after a network drop.
-6. Custom EQ presets.
-7. Wider app-level test coverage (offline mode, CarPlay, intents).
-8. An offline operation queue (favorites, playlist edits).
-9. Ratings, widgets, Live Activities.
+5. Custom EQ presets.
+6. Wider app-level test coverage (offline mode, CarPlay, intents).
+7. An offline operation queue (favorites, playlist edits).
+8. Ratings, widgets, Live Activities.

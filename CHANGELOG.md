@@ -18,6 +18,12 @@ for known limitations.
 **Playback**
 - Audio engine on `AVAudioEngine` with progressive streaming: playback starts
   after the first packets instead of after a full download.
+- Works with Jellyfin 10.10 to 12.4. Jellyfin 12 refuses the authentication
+  the streams used before (`api_key`), so nothing played there.
+- MP3, AAC, ALAC, FLAC, WAV and AIFF play as they are, with seeking; anything
+  this device cannot decode is transcoded by the server.
+- A dropped connection continues where it broke, slow connections show
+  "loading", and the next track is opened ahead of time.
 - Crossfade between tracks; consecutive album tracks are joined without a
   fade.
 - 10-band equalizer with built-in presets and a live band graph.
