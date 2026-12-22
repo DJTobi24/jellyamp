@@ -16,10 +16,6 @@ on:
   push:
     branches: ["claude/**"]
 
-concurrency:
-  group: ios-ui-tests-${{ github.ref }}
-  cancel-in-progress: true
-
 permissions:
   contents: read
 
@@ -30,6 +26,11 @@ jobs:
     # macos-26: the iOS 26 SDK the app is built with (see ios.yml).
     runs-on: macos-26
     timeout-minutes: 90
+    # On the job, not the workflow: pushes without [ui-tests] skip the job and
+    # must not cancel a run that is under way.
+    concurrency:
+      group: ui-tests-${{ matrix.family }}-${{ github.ref }}
+      cancel-in-progress: true
     strategy:
       fail-fast: false
       matrix:
