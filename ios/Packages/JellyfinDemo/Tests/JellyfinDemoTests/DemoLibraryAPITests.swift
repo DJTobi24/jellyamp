@@ -228,7 +228,7 @@ final class DemoLibraryAPITests: XCTestCase {
         XCTAssertEqual(tracks.map(\.id), seed)
         XCTAssertTrue(tracks.allSatisfy { $0.playlistEntryID != nil })
 
-        // Adding a track that is already in keeps a single entry (10.10).
+        // Adding a track that is already in keeps a single entry.
         try await library.addToPlaylist(playlistID: id, itemIDs: [DemoCatalog.tracks[2].id, DemoCatalog.tracks[0].id])
         tracks = try await library.tracks(inPlaylist: id)
         XCTAssertEqual(tracks.map(\.id), [DemoCatalog.tracks[0].id, DemoCatalog.tracks[1].id, DemoCatalog.tracks[2].id])
@@ -433,6 +433,35 @@ final class DemoLibraryAPITests: XCTestCase {
         XCTAssertEqual(validity, .rejected)
     }
 
+    /// Like Jellyfin 12. If the demo accepted these, the app could be broken
+    /// on every current server while all its demo-mode tests pass.
+    func testLegacyAuthorizationIsRefused() throws {
+        let token = DemoCatalog.accessToken
+        let file = "Items/\(nightFerry.id)/File"
+        func status(_ path: String, query: [(name: String, value: String)] = [], headers: [String: String] = [:]) -> Int {
+            backend.respond(to: DemoHTTPRequest(method: "GET", path: path, query: query, headers: headers)).status
+        }
+        let modern = session.authorizationHeader
+        for path in [file, "Items/\(nightFerry.id)/Download", "Audio/\(nightFerry.id)/stream.mp3", "Users/Me"] {
+            XCTAssertEqual(status(path, query: [("ApiKey", token)]), 200, path)
+            XCTAssertEqual(status(path, headers: ["authorization": modern]), 200, path)
+
+            XCTAssertEqual(status(path, query: [("api_key", token)]), 401, path)
+            for (name, value) in [
+                ("x-emby-token", token),
+                ("x-mediabrowser-token", token),
+                ("x-emby-authorization", modern),
+                ("authorization", modern.replacingOccurrences(of: "MediaBrowser ", with: "Emby ")),
+                ("authorization", "Bearer \(token)"),
+            ] {
+                XCTAssertEqual(status(path, headers: [name: value]), 401, "\(path) \(name): \(value)")
+            }
+        }
+        // The header wins over the query, and a header without a token does not count.
+        XCTAssertEqual(status(file, query: [("ApiKey", token)], headers: ["authorization": "MediaBrowser Token=\"other\""]), 401)
+        XCTAssertEqual(status(file, query: [("ApiKey", token)], headers: ["authorization": "MediaBrowser Client=\"x\""]), 200)
+    }
+
     // MARK: - Stream and image URLs
 
     func testStreamDownloadAndImageURLsAreServed() throws {
@@ -456,7 +485,7 @@ final class DemoLibraryAPITests: XCTestCase {
         XCTAssertEqual(image.headers["Content-Type"], "image/png")
         XCTAssertTrue(image.body.starts(with: [0x89, 0x50, 0x4E, 0x47]))
 
-        // Stream URLs carry the token in `api_key`; without it they are refused.
+        // Stream URLs carry the token in `ApiKey`; without it they are refused.
         let anonymous = backend.respond(to: DemoHTTPRequest(method: "GET", path: "Items/\(track.id)/File"))
         XCTAssertEqual(anonymous.status, 401)
     }

@@ -70,7 +70,9 @@ public enum DemoCatalog {
     public static let serverID = "5e000000000000000000000000000001"
     public static let serverName = "Jellyamp Demo"
     /// The Jellyfin version whose behaviour the demo backend imitates.
-    public static let serverVersion = "10.10.7"
+    public static let serverVersion = "12.4.0"
+    /// The music library itself, as `/UserViews` lists it.
+    public static let libraryID = "c0000000000000000000000000000001"
     public static let userID = "f0000000000000000000000000000001"
     public static let userName = "Demo"
     public static let accessToken = "jellyamp-demo-token"

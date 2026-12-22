@@ -2,9 +2,11 @@ import Foundation
 
 /// A Jellyfin server in a box: answers the REST calls the app makes from the
 /// in-memory `DemoCatalog`. Covers what Jellyamp uses, with the behaviour of
-/// Jellyfin 10.10 where the app depends on it (bare array from
-/// `/Items/Latest`, `fields=` deciding what list items carry, one entry per
-/// track in a playlist, 404 for missing lyrics, …).
+/// Jellyfin 12 where the app depends on it (no legacy authorization,
+/// `/Items/Filters` empty without a library, no `HEAD` for files, bare array
+/// from `/Items/Latest`, `fields=` deciding what list items carry, 404 for
+/// missing lyrics, …). Strict on purpose: what the demo accepts, the app's UI
+/// tests cannot find broken on a real server.
 ///
 /// User data — favorites, play counts, playlists — is mutable and lives in
 /// memory: every launch starts from the same state, which is what UI tests
@@ -54,7 +56,7 @@ public final class DemoBackend: @unchecked Sendable {
         // HEAD is answered like GET; the transport drops the body.
         if effective.method == "HEAD" { effective.method = "GET" }
         let response: DemoHTTPResponse
-        if let media = mediaResponse(effective) {
+        if let media = mediaResponse(effective, isHead: request.method == "HEAD") {
             response = media
         } else {
             lock.lock()
@@ -66,7 +68,7 @@ public final class DemoBackend: @unchecked Sendable {
 
     /// Covers and audio are built outside the state lock: rendering a large
     /// cover takes long enough that list requests should not queue behind it.
-    private func mediaResponse(_ request: DemoHTTPRequest) -> DemoHTTPResponse? {
+    private func mediaResponse(_ request: DemoHTTPRequest, isHead: Bool) -> DemoHTTPResponse? {
         guard request.method == "GET" else { return nil }
         let parts = request.pathComponents
         let lower = parts.map { $0.lowercased() }
@@ -102,6 +104,11 @@ public final class DemoBackend: @unchecked Sendable {
         }
         if let audioID {
             guard isAuthorized(request) else { return .error(401, "Unauthorized.") }
+            if isHead, lower[0] == "items" {
+                var refusal = DemoHTTPResponse.error(405, "Method not allowed.")
+                refusal.headers["Allow"] = "GET"
+                return refusal
+            }
             guard let data = DemoAudio.data(forTrackID: Self.canonical(audioID)) else { return .error(404, "Item not found.") }
             return .file(data, contentType: "audio/aac")
         }
@@ -172,6 +179,13 @@ public final class DemoBackend: @unchecked Sendable {
             return routePlaylists(request, lower: lower, parts: parts)
         case "userfavoriteitems":
             if lower.count == 2 { return setFavorite(request, itemID: parts[1]) }
+        case "userviews":
+            if method == "GET", lower.count == 1 {
+                let library: [String: Any] = [
+                    "Id": DemoCatalog.libraryID, "Name": "Music", "Type": "CollectionFolder", "CollectionType": "music",
+                ]
+                return .json(["Items": [library], "TotalRecordCount": 1, "StartIndex": 0] as [String: Any])
+            }
         case "userplayeditems":
             if lower.count == 2 { return .json(userData(for: Self.canonical(parts[1]))) }
         default:
@@ -226,7 +240,7 @@ public final class DemoBackend: @unchecked Sendable {
             return itemsQuery(request)
         }
         if method == "GET", lower == ["items", "latest"] { return latest(request) }
-        if method == "GET", lower == ["items", "filters"] { return filters() }
+        if method == "GET", lower == ["items", "filters"] { return filters(request) }
         let itemID = Self.canonical(parts[1])
         if lower.count == 2 {
             switch method {
@@ -269,15 +283,27 @@ public final class DemoBackend: @unchecked Sendable {
 
     // MARK: - Auth and server info
 
+    /// The two places Jellyfin 12 looks for the token: `Authorization:
+    /// MediaBrowser …, Token="…"` and, if that has none, `ApiKey=` in the
+    /// query. Everything older (`api_key=`, `X-Emby-Token`,
+    /// `X-MediaBrowser-Token`, `X-Emby-Authorization`, the scheme `Emby`) is
+    /// legacy authorization, which it has switched off.
     func isAuthorized(_ request: DemoHTTPRequest) -> Bool {
-        let token = DemoCatalog.accessToken
-        for name in ["authorization", "x-emby-authorization"] {
-            if let header = request.headers[name], header.contains("Token=\"\(token)\"") { return true }
+        let token = Self.headerToken(request.headers["authorization"]) ?? request.parameter("ApiKey")
+        return token == DemoCatalog.accessToken
+    }
+
+    private static func headerToken(_ header: String?) -> String? {
+        guard let header, let space = header.firstIndex(of: " "),
+              header[..<space].lowercased() == "mediabrowser"
+        else { return nil }
+        for part in header[space...].split(separator: ",") {
+            let pair = part.split(separator: "=", maxSplits: 1)
+            guard pair.count == 2, pair[0].trimmingCharacters(in: .whitespaces) == "Token" else { continue }
+            let value = pair[1].trimmingCharacters(in: CharacterSet(charactersIn: "\" "))
+            return value.isEmpty ? nil : value
         }
-        for name in ["x-emby-token", "x-mediabrowser-token"] where request.headers[name] == token {
-            return true
-        }
-        return request.parameter("api_key") == token || request.parameter("ApiKey") == token
+        return nil
     }
 
     private func publicSystemInfo() -> [String: Any] {

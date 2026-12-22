@@ -129,9 +129,14 @@ final class DemoServerTests: XCTestCase {
         var head = URLRequest(url: url)
         head.httpMethod = "HEAD"
         let (nothing, headResponse) = try await fetch(head)
-        XCTAssertEqual(headResponse.statusCode, 200)
+        XCTAssertEqual(headResponse.statusCode, 405, "like Jellyfin")
         XCTAssertTrue(nothing.isEmpty)
-        XCTAssertEqual(headResponse.value(forHTTPHeaderField: "Content-Length"), String(total))
+
+        // The older spelling of the token parameter, over a real socket.
+        let legacy = try XCTUnwrap(URL(string: url.absoluteString.replacingOccurrences(of: "ApiKey=", with: "api_key=")))
+        XCTAssertNotEqual(legacy, url)
+        let (_, legacyResponse) = try await fetch(URLRequest(url: legacy))
+        XCTAssertEqual(legacyResponse.statusCode, 401)
     }
 
     func testUnknownRoutesAndBadRequests() async throws {

@@ -507,8 +507,12 @@ extension DemoBackend {
         return .json(items)
     }
 
-    func filters() -> DemoHTTPResponse {
-        .json([
+    /// `/Items/Filters`. Jellyfin 12 only finds something below a library.
+    func filters(_ request: DemoHTTPRequest) -> DemoHTTPResponse {
+        guard request.parameter("parentId").map(Self.canonical) == DemoCatalog.libraryID else {
+            return .json(["Genres": [String](), "Tags": [String](), "OfficialRatings": [String](), "Years": [Int]()] as [String: Any])
+        }
+        return .json([
             "Genres": DemoCatalog.genres,
             "Tags": [String](),
             "OfficialRatings": [String](),
@@ -690,7 +694,8 @@ extension DemoBackend {
         return .error(404, "Not found.")
     }
 
-    /// Jellyfin 10.10 keeps a track once per playlist.
+    /// Keeps a track once per playlist, as Jellyfin did up to 10.11 (and as
+    /// the client makes sure of on 12).
     private func append(_ trackIDs: [String], toPlaylistAt index: Int) {
         for trackID in trackIDs where Self.trackByID[trackID] != nil {
             guard !playlists[index].entries.contains(where: { $0.trackID == trackID }) else { continue }
