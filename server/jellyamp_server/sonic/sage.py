@@ -231,8 +231,10 @@ def resolve(criteria: SageCriteria, index: LibraryIndex, count: int) -> list[str
 _FALLBACK_MODELS = (
     "claude-fable-5-2",
     "claude-fable-5-1",
+    "claude-opus-5-6",
     "claude-opus-5-5",
     "claude-opus-5",
+    "claude-sonnet-5-6",
     "claude-sonnet-5-5",
 )
 
@@ -291,7 +293,12 @@ class AnthropicSageLLM:
 
         if response.stop_reason == "refusal":
             raise SageError("the language model declined this request")
-        if response.stop_reason == "max_tokens" or response.parsed_output is None:
+        # schema_enforcement_failed: the output never matched the schema and must
+        # be discarded, even when it happens to parse.
+        if (
+            response.stop_reason in ("max_tokens", "schema_enforcement_failed")
+            or response.parsed_output is None
+        ):
             raise SageError("the language model returned an incomplete answer")
         return response.parsed_output
 

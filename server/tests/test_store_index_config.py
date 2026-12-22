@@ -1,6 +1,7 @@
 """Store persistence, the similarity index, configuration and the Jellyfin
 client's bounded clip fetch."""
 
+import contextlib
 import sqlite3
 
 import httpx
@@ -9,6 +10,7 @@ import pytest
 from conftest import make_track
 
 from jellyamp_server import jellyfin
+from jellyamp_server import store as store_module
 from jellyamp_server.analysis import audio, extractor
 from jellyamp_server.analysis.dsp import DSPExtractor
 from jellyamp_server.config import ConfigError, Settings, validate
@@ -69,7 +71,8 @@ def test_database_from_an_older_schema_is_reset_instead_of_crashing(tmp_path):
     assert store.count() == 0
     store.upsert(make_track("a", [1, 2], title="works"))
     assert store.get("a").title == "works"
-    version = sqlite3.connect(path).execute("PRAGMA user_version").fetchone()[0]
+    with contextlib.closing(sqlite3.connect(path)) as connection:
+        version = connection.execute("PRAGMA user_version").fetchone()[0]
     assert version == SCHEMA_VERSION
 
 
@@ -105,6 +108,46 @@ def test_delete_and_metadata_updates_invalidate_the_index(store):
 
     assert store.delete(["b", "missing"]) == 1
     assert len(store.index()) == 1
+
+
+def test_a_slow_index_build_is_not_repeated_for_every_track_a_scan_adds(store, monkeypatch):
+    clock = [1000.0]
+    monkeypatch.setattr(store_module.time, "monotonic", lambda: clock[0])
+    builds = 0
+    original = store.all_tracks
+
+    def two_second_load():
+        nonlocal builds
+        builds += 1
+        clock[0] += 2.0
+        return original()
+
+    monkeypatch.setattr(store, "all_tracks", two_second_load)
+    store.upsert(make_track("a", [1, 0]))
+    first = store.index()
+    for n in range(10):
+        store.upsert(make_track(f"n{n}", [0, 1]))
+        assert store.index() is first
+    assert builds == 1
+
+    clock[0] += 2.0 * store_module.INDEX_REUSE_FACTOR
+    assert len(store.index()) == 11
+    assert builds == 2
+
+
+def test_a_write_during_the_index_build_is_not_lost(store, monkeypatch):
+    original = store.all_tracks
+
+    def load_then_write():
+        tracks = original()
+        monkeypatch.setattr(store, "all_tracks", original)
+        store.upsert(make_track("late", [0, 1]))
+        return tracks
+
+    store.upsert(make_track("a", [1, 0]))
+    monkeypatch.setattr(store, "all_tracks", load_then_write)
+    assert len(store.index()) == 1
+    assert len(store.index()) == 2
 
 
 def test_mixes_cache_is_per_user_and_week(store):

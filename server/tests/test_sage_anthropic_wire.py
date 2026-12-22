@@ -83,6 +83,20 @@ async def test_request_on_the_wire_and_parsed_answer():
     assert not {"temperature", "top_p", "top_k", "thinking", "tools"} & set(body)
 
 
+@pytest.mark.parametrize("model", ["claude-opus-5-6", "claude-sonnet-5-6"])
+async def test_current_models_opt_in_to_the_refusal_fallback(model):
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json=message())
+
+    llm = llm_with(handler, model=model)
+    await llm.criteria("x", "y")
+    await llm.aclose()
+    assert json.loads(seen[0].content)["fallbacks"] == "default"
+
+
 async def test_models_without_server_side_fallback_use_the_plain_endpoint():
     seen: list[httpx.Request] = []
 
@@ -142,6 +156,9 @@ async def test_connection_failure_becomes_a_sage_error():
         ("refusal", ""),  # declined before writing anything
         ("refusal", "I can't help with that."),
         ("max_tokens", '{"title": "Smoky Late Ni'),  # cut off mid-JSON
+        ("schema_enforcement_failed", ""),
+        # Parses, but the API says it does not follow the schema.
+        ("schema_enforcement_failed", json.dumps(ANSWER)),
     ],
 )
 async def test_declined_or_truncated_answers_are_sage_errors(stop_reason, text):

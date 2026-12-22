@@ -1,5 +1,6 @@
 import datetime as dt
 
+import numpy as np
 from conftest import make_track
 
 from jellyamp_server.sonic.mixes import build_mixes, build_station, station_subset, week_key
@@ -75,3 +76,11 @@ def test_station_subset_decade():
 
 def test_station_subset_invalid_decade_seed():
     assert station_subset(tagged_library(), "decade", "neunziger") == []
+
+
+def test_station_is_filled_when_the_seeds_neighbourhoods_overlap():
+    rng = np.random.default_rng(0)
+    tracks = [make_track(f"t{i}", list(rng.normal(size=8) + 2)) for i in range(120)]
+    # The seeds the /stations endpoint would pick for 100 of 120 matching tracks.
+    station = build_station(tracks[::24][:5], tracks, count=100)
+    assert len(station) == len(set(station)) == 100

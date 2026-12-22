@@ -13,7 +13,10 @@ from contextlib import asynccontextmanager
 from typing import Annotated, Literal
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Path, Query
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from jellyamp_server import config as config_module
 from jellyamp_server.analysis.base import Extractor, ident
@@ -30,6 +33,13 @@ API_VERSION = "1.1"
 # Jellyfin's server ID never changes; re-check occasionally in case the
 # server was unreachable (empty ID) or the URL was repointed.
 SERVER_ID_TTL_SECONDS = 300.0
+# /info is polled every few seconds: a Jellyfin that accepts connections but
+# does not answer must not hold it up, nor be asked again on every poll.
+SERVER_ID_TIMEOUT_SECONDS = 2.0
+SERVER_ID_RETRY_SECONDS = 10.0
+
+# The largest valid request (a 1000-character Sage prompt) is a few kB.
+MAX_BODY_BYTES = 64 * 1024
 
 ItemId = Annotated[str, Path(min_length=1, max_length=64)]
 
@@ -125,6 +135,40 @@ class SageResponse(BaseModel):
 # --------------------------------------------------------------------- app
 
 
+class BodyLimitMiddleware:
+    """Answers 413 instead of buffering an oversized body. FastAPI reads the
+    body before it checks the API key, so without this anyone who can reach
+    the port could fill the server's memory."""
+
+    def __init__(self, app: ASGIApp, max_bytes: int):
+        self._app = app
+        self._max_bytes = max_bytes
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self._app(scope, receive, send)
+            return
+        # Read up to the limit first: the declared length may be missing
+        # (chunked) or wrong. What was read is then replayed to the app.
+        messages: list[Message] = []
+        received = 0
+        while True:
+            message = await receive()
+            messages.append(message)
+            received += len(message.get("body", b""))
+            if received > self._max_bytes:
+                response = JSONResponse({"detail": "request body too large"}, status_code=413)
+                await response(scope, receive, send)
+                return
+            if message["type"] != "http.request" or not message.get("more_body", False):
+                break
+
+        async def replay() -> Message:
+            return messages.pop(0) if messages else await receive()
+
+        await self._app(scope, replay, send)
+
+
 def create_app(
     store: EmbeddingStore | None = None,
     jellyfin: JellyfinClient | None = None,
@@ -147,6 +191,7 @@ def create_app(
         "extractor": extractor,
         "sage": sage_llm,
         "scanner": None,
+        # (last known ID, monotonic time of the next check)
         "server_id": ("", 0.0),
     }
 
@@ -221,6 +266,7 @@ def create_app(
                 state["store"].close()
 
     app = FastAPI(title="jellyamp-server", version=API_VERSION, lifespan=lifespan)
+    app.add_middleware(BodyLimitMiddleware, max_bytes=MAX_BODY_BYTES)
 
     # ---------------------------------------------------------- helpers
 
@@ -258,15 +304,19 @@ def create_app(
         )
 
     async def server_id() -> str:
-        cached, fetched_at = state["server_id"]
+        cached, next_check = state["server_id"]
         client: JellyfinClient | None = state["jellyfin"]
-        if client is None or (cached and time.monotonic() - fetched_at < SERVER_ID_TTL_SECONDS):
+        if client is None or time.monotonic() < next_check:
             return cached
+        valid_for = SERVER_ID_RETRY_SECONDS
         try:
-            cached = await client.server_id()
-            state["server_id"] = (cached, time.monotonic())
+            async with asyncio.timeout(SERVER_ID_TIMEOUT_SECONDS):
+                cached = await client.server_id()
+            if cached:
+                valid_for = SERVER_ID_TTL_SECONDS
         except Exception:  # noqa: BLE001 - /info must answer while Jellyfin is down
             logger.warning("jellyfin unreachable for /info")
+        state["server_id"] = (cached, time.monotonic() + valid_for)
         return cached
 
     def track_or_404(item_id: str) -> TrackRecord:
@@ -278,6 +328,11 @@ def create_app(
     protected = [Depends(require_api_key)]
 
     # -------------------------------------------------------- endpoints
+    #
+    # Endpoints that compute on the similarity index are plain `def`: FastAPI
+    # runs them in a thread pool. On a large library they take up to seconds
+    # (building the index, long adventures), and on the event loop that would
+    # stall every other request, the health check and the scan.
 
     @app.get("/healthz")
     async def healthz() -> dict:
@@ -310,7 +365,7 @@ def create_app(
     @app.get(
         "/api/v1/similar/tracks/{item_id}", response_model=SimilarResponse, dependencies=protected
     )
-    async def similar_tracks_endpoint(
+    def similar_tracks_endpoint(
         item_id: ItemId,
         limit: Annotated[int, Query(ge=1, le=500)] = 50,
         excludeSameAlbum: bool = False,
@@ -332,7 +387,7 @@ def create_app(
         response_model=SimilarResponse,
         dependencies=protected,
     )
-    async def similar_artists_endpoint(
+    def similar_artists_endpoint(
         artist_id: ItemId, limit: Annotated[int, Query(ge=1, le=500)] = 20
     ) -> SimilarResponse:
         return similar_groups_response(artist_id, "artist_id", "artist", limit)
@@ -340,13 +395,13 @@ def create_app(
     @app.get(
         "/api/v1/similar/albums/{album_id}", response_model=SimilarResponse, dependencies=protected
     )
-    async def similar_albums_endpoint(
+    def similar_albums_endpoint(
         album_id: ItemId, limit: Annotated[int, Query(ge=1, le=500)] = 20
     ) -> SimilarResponse:
         return similar_groups_response(album_id, "album_id", "album", limit)
 
     @app.get("/api/v1/adventure", response_model=AdventureResponse, dependencies=protected)
-    async def adventure_endpoint(
+    def adventure_endpoint(
         from_id: Annotated[str, Query(alias="from", min_length=1, max_length=64)],
         to: Annotated[str, Query(min_length=1, max_length=64)],
         steps: Annotated[int, Query(ge=1, le=200)] = 20,
@@ -365,7 +420,7 @@ def create_app(
         userId: Annotated[str, Query(min_length=1, max_length=64)],
     ) -> MixesResponse:
         store = the_store()
-        index = store.index()
+        index = await run_in_threadpool(store.index)
         if len(index) == 0:
             return MixesResponse(mixes=[])
         week = mixes.week_key()
@@ -393,15 +448,15 @@ def create_app(
         from_history = bool(recent)
         if not recent:
             # No listening history (yet): seed from the library itself.
-            recent = mixes.library_seeds(index)
-        built = mixes.build_mixes(recent, index, from_history=from_history)
+            recent = await run_in_threadpool(mixes.library_seeds, index)
+        built = await run_in_threadpool(mixes.build_mixes, recent, index, from_history=from_history)
         if reachable or from_history:
             # Do not pin a week of history-less mixes because of one outage.
             store.cache_mixes(userId, week, len(index), built)
         return MixesResponse(mixes=[Mix(**m) for m in built])
 
     @app.post("/api/v1/stations", response_model=StationResponse, dependencies=protected)
-    async def stations_endpoint(request: StationRequest) -> StationResponse:
+    def stations_endpoint(request: StationRequest) -> StationResponse:
         index = the_store().index()
         if request.type == "mood":
             seed = track_or_404(request.seed)
@@ -427,7 +482,7 @@ def create_app(
         return StationResponse(itemIds=item_ids)
 
     @app.get("/api/v1/loudness/{item_id}", response_model=LoudnessResponse, dependencies=protected)
-    async def loudness_endpoint(item_id: ItemId) -> LoudnessResponse:
+    def loudness_endpoint(item_id: ItemId) -> LoudnessResponse:
         record = track_or_404(item_id)
         if record.integrated_lufs is None or record.true_peak is None:
             raise HTTPException(status_code=404, detail=f"no loudness data for {item_id}")
@@ -440,16 +495,17 @@ def create_app(
             raise HTTPException(
                 status_code=409, detail="Sonic Sage is disabled (no ANTHROPIC_API_KEY configured)"
             )
-        index = the_store().index()
+        index = await run_in_threadpool(the_store().index)
         if len(index) == 0:
             raise HTTPException(status_code=409, detail="no analyzed tracks yet")
         try:
-            criteria = await llm.criteria(request.prompt, sage.catalog_summary(index.records))
+            catalog = await run_in_threadpool(sage.catalog_summary, index.records)
+            criteria = await llm.criteria(request.prompt, catalog)
         except sage.SageError as error:
             # The reason only; never the prompt.
             logger.warning("sage request failed: %s", error)
             raise HTTPException(status_code=502, detail=str(error)) from error
-        item_ids = sage.resolve(criteria, index, request.count)
+        item_ids = await run_in_threadpool(sage.resolve, criteria, index, request.count)
         if not item_ids:
             raise HTTPException(status_code=404, detail="no analyzed tracks match this request")
         return SageResponse(

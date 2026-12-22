@@ -57,11 +57,13 @@ class LibraryIndex:
             self.matrix = _unit_rows(raw.astype(np.float32))
         else:
             self.matrix = np.zeros((0, 0), dtype=np.float32)
+        self._zero_rows = ~self.matrix.any(axis=1)
         self.records: list[TrackRecord] = [
             replace(record, embedding=self.matrix[i]) for i, record in enumerate(records)
         ]
         self._rows = {record.item_id: i for i, record in enumerate(self.records)}
         self._group_cache: dict[str, tuple[list[str], np.ndarray]] = {}
+        self._artist_codes: tuple[np.ndarray, dict[str, int]] | None = None
 
     @classmethod
     def wrap(cls, library: "LibraryIndex | Sequence[TrackRecord]") -> "LibraryIndex":
@@ -86,14 +88,19 @@ class LibraryIndex:
             return np.ones(len(self.records), dtype=np.float32)
         distances = 1.0 - self.matrix @ (np.asarray(query, dtype=np.float32) / norm)
         # Zero rows (degenerate embeddings) are "unrelated", not "identical-ish".
-        distances[~self.matrix.any(axis=1)] = 1.0
+        distances[self._zero_rows] = 1.0
         return np.clip(distances, 0.0, 2.0)
 
     def nearest(
         self, query: np.ndarray, limit: int, exclude: np.ndarray | None = None
     ) -> list[tuple[TrackRecord, float]]:
         """The `limit` closest tracks, ascending; `exclude` is a boolean row mask."""
-        distances = self.distances(query)
+        return self.closest(self.distances(query), limit, exclude)
+
+    def closest(
+        self, distances: np.ndarray, limit: int, exclude: np.ndarray | None = None
+    ) -> list[tuple[TrackRecord, float]]:
+        """`nearest` for distances that are already known."""
         if exclude is not None:
             distances = np.where(exclude, np.inf, distances)
         candidates = np.flatnonzero(np.isfinite(distances))
@@ -118,6 +125,20 @@ class LibraryIndex:
             )
         return mask
 
+    def artist_mask(self, artist_id: str) -> np.ndarray:
+        """Rows by this artist. Compares integers: with one Python string
+        comparison per track, a long adventure took seconds on a big library."""
+        if self._artist_codes is None:
+            codes: dict[str, int] = {}
+            row_codes = np.fromiter(
+                (codes.setdefault(record.artist_id or "", len(codes)) for record in self.records),
+                np.int64,
+                len(self.records),
+            )
+            self._artist_codes = (row_codes, codes)
+        row_codes, codes = self._artist_codes
+        return row_codes == codes.get(artist_id, -1)
+
     def subset(self, records: Sequence[TrackRecord]) -> "LibraryIndex":
         """A view over some of this index's tracks, keeping their projection."""
         view = LibraryIndex.__new__(LibraryIndex)
@@ -125,9 +146,11 @@ class LibraryIndex:
         view.matrix = (
             self.matrix[rows] if rows else np.zeros((0, self.matrix.shape[1]), np.float32)
         )
+        view._zero_rows = ~view.matrix.any(axis=1)
         view.records = [self.records[row] for row in rows]
         view._rows = {record.item_id: i for i, record in enumerate(view.records)}
         view._group_cache = {}
+        view._artist_codes = None
         return view
 
     def centroid(self, records: Sequence[TrackRecord]) -> np.ndarray:

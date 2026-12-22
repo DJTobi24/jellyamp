@@ -1,6 +1,7 @@
 import asyncio
 import threading
 
+import httpx
 import pytest
 from conftest import FakeExtractor, FakeJellyfin, jellyfin_item
 
@@ -130,6 +131,41 @@ async def test_http_error_for_one_item_counts_as_that_tracks_failure():
 
     assert (status.analyzed, status.failed) == (2, 1)
     assert "HTTP 500" in store.failures()[0]["error"]
+
+
+@pytest.mark.parametrize("status_code", [401, 429, 502, 503])
+async def test_server_level_errors_do_not_burn_the_tracks_retry_budgets(status_code):
+    # Jellyfin answers 503 to everything while it (re)starts, a proxy in
+    # front of a stopped one 502: that says nothing about the track.
+    scanner, store, jellyfin = make(library(40), concurrency=1, max_attempts=1)
+    original = jellyfin.fetch_clip
+
+    async def restarting(item_id, duration=None, clip_seconds=90):
+        request = httpx.Request("GET", f"http://jellyfin/Audio/{item_id}/stream.mp3")
+        response = httpx.Response(status_code, request=request)
+        raise httpx.HTTPStatusError("starting", request=request, response=response)
+
+    jellyfin.fetch_clip = restarting
+    status = await scanner.run()
+    assert (status.analyzed, status.failed) == (0, 0)
+    assert status.last_error == "Jellyfin became unreachable during the scan"
+    assert store.failures() == []
+
+    jellyfin.fetch_clip = original
+    status = await scanner.run()
+    assert (status.analyzed, status.last_error) == (40, None)
+
+
+async def test_failures_of_tracks_deleted_from_jellyfin_are_forgotten():
+    extractor = FakeExtractor(fail_on={"t1"})
+    scanner, store, jellyfin = make(library(3), extractor, max_attempts=1)
+    await scanner.run()
+    assert store.exhausted_ids(1) == {"t1"}
+
+    jellyfin.items = [item for item in jellyfin.items if item["Id"] != "t1"]
+    status = await scanner.run()
+    assert store.exhausted_ids(1) == set()  # /info would report it as failed forever
+    assert status.removed == 0  # it never had an analysis to remove
 
 
 async def test_jellyfin_down_is_survived_and_reported():

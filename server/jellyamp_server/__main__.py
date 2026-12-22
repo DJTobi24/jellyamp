@@ -12,6 +12,7 @@ import uvicorn
 
 from jellyamp_server.analysis.extractor import preflight
 from jellyamp_server.config import ConfigError, settings, validate
+from jellyamp_server.store import check_writable
 
 # sysexits.h EX_CONFIG: lets `restart: unless-stopped` users spot a config
 # problem in `docker compose ps` instead of a crash loop with no hint.
@@ -22,6 +23,7 @@ def main() -> None:
     try:
         validate(settings)
         preflight(settings)
+        check_writable(settings.database_path)
     except ConfigError as error:
         print(f"ERROR: {error}", file=sys.stderr)
         sys.exit(EXIT_CONFIG)

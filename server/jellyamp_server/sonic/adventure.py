@@ -5,8 +5,6 @@ unused track for each waypoint, deduplicating artists inside a sliding window
 so the path doesn't collapse onto one artist's catalogue.
 """
 
-import numpy as np
-
 from jellyamp_server.sonic.index import LibraryIndex
 from jellyamp_server.sonic.similarity import Library
 from jellyamp_server.store import TrackRecord
@@ -15,6 +13,11 @@ ARTIST_DEDUPE_WINDOW = 3
 # How much farther from the waypoint (cosine distance) a track by a fresh
 # artist may be before a repeated artist is preferred after all.
 ARTIST_DEDUPE_SLACK = 0.1
+# How far a track may lie behind the previous one, as a share of the way from
+# start to end. Between two sounds a waypoint is about equally far from both,
+# so without this the path could reach the destination's sound, return to the
+# start's and cross over a second time. Not 0: tracks of one sound scatter.
+MAX_STEP_BACK = 0.25
 
 
 def adventure_path(
@@ -29,19 +32,27 @@ def adventure_path(
 
     index = LibraryIndex.wrap(candidates)
     used = index.mask([start.item_id, end.item_id])
-    artists = np.array([track.artist_id or "" for track in index.records], dtype=object)
+    # Every track's position along the way: 0 at the start, 1 at the end.
+    direction = end.embedding - start.embedding
+    length = float(direction @ direction) or 1.0
+    progress = (index.matrix @ direction - float(start.embedding @ direction)) / length
+    reached = 0.0
     recent_artists: list[str | None] = [start.artist_id]
     path: list[tuple[str, int, float]] = [(start.item_id, 0, 0.0)]
 
     for step in range(1, steps + 1):
         t = step / (steps + 1)
         waypoint = (1.0 - t) * start.embedding + t * end.embedding
-        blocked = used.copy()
+        behind = used | (progress < reached - MAX_STEP_BACK)
+        if behind.all():  # nothing left ahead: better a step back than a gap
+            behind = used
+        blocked = behind.copy()
         for artist in recent_artists[-ARTIST_DEDUPE_WINDOW:]:
             if artist:
-                blocked |= artists == artist
-        best = index.nearest(waypoint, 1, blocked)
-        closest = index.nearest(waypoint, 1, used)
+                blocked |= index.artist_mask(artist)
+        distances = index.distances(waypoint)
+        best = index.closest(distances, 1, blocked)
+        closest = index.closest(distances, 1, behind)
         # Variety must not derail the journey: in a library with few artists
         # the only "fresh" artist may be sonically far off the path.
         if closest and (not best or best[0][1] > closest[0][1] + ARTIST_DEDUPE_SLACK):
@@ -49,7 +60,9 @@ def adventure_path(
         if not best:
             continue
         track, distance = best[0]
-        used[index.row(track.item_id)] = True
+        row = index.row(track.item_id)
+        used[row] = True
+        reached = float(progress[row])
         recent_artists.append(track.artist_id)
         path.append((track.item_id, step, distance))
 

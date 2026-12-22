@@ -184,12 +184,18 @@ def build_station(
     """Fills a station around seed tracks: nearest neighbours, shuffled."""
     index = LibraryIndex.wrap(library)
     collected: dict[str, float] = {}
-    per_seed = max(count // max(len(seed_tracks), 1), 1)
-    for seed in seed_tracks:
-        exclude = index.mask([seed.item_id])
-        for track, distance in index.nearest(seed.embedding, per_seed * 2, exclude):
-            if track.item_id not in collected or distance < collected[track.item_id]:
-                collected[track.item_id] = distance
+    per_seed = max(count // max(len(seed_tracks), 1), 1) * 2
+    while True:
+        for seed in seed_tracks:
+            exclude = index.mask([seed.item_id])
+            for track, distance in index.nearest(seed.embedding, per_seed, exclude):
+                if track.item_id not in collected or distance < collected[track.item_id]:
+                    collected[track.item_id] = distance
+        # The seeds' neighbourhoods overlap; look further out when that left
+        # the station short although the library has more to offer.
+        if len(collected) >= count or per_seed >= len(index) or not seed_tracks:
+            break
+        per_seed *= 2
     ranked = sorted(collected.items(), key=lambda pair: pair[1])[: count * 2]
     rng = random.Random(shuffle_seed)
     rng.shuffle(ranked)

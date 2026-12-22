@@ -1,3 +1,4 @@
+import numpy as np
 from conftest import make_track
 
 from jellyamp_server.sonic.adventure import adventure_path
@@ -57,3 +58,20 @@ def test_zero_steps_returns_endpoints():
     tracks = library()
     path = adventure_path(tracks[0], tracks[4], tracks, steps=0)
     assert [item_id for item_id, _, _ in path] == ["start", "end"]
+
+
+def test_path_between_two_sounds_crosses_over_only_once():
+    # Two artists, each with their own sound. Halfway both are about equally
+    # far away, and artist variety used to make the path hop to the
+    # destination's sound, back to the start's, and over again.
+    for seed in range(20):
+        rng = np.random.default_rng(seed)
+        library = []
+        for name, centre, spread in (("calm", [1, 0, 0], 0.1), ("loud", [0, 1, 0], 0.4)):
+            for n in range(12):
+                vector = np.array(centre) + rng.normal(scale=spread, size=3)
+                library.append(make_track(f"{name}-{n}", list(vector), artist_id=name))
+        path = adventure_path(library[0], library[-1], library, steps=12)
+        sounds = [item_id.split("-")[0] for item_id, _, _ in path]
+        assert len(path) == 14
+        assert sounds == sorted(sounds), f"seed {seed}: {sounds}"

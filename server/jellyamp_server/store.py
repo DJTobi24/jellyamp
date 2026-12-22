@@ -15,12 +15,16 @@ milliseconds; a sqlite-vec index is a drop-in upgrade later.
 import json
 import logging
 import sqlite3
+import tempfile
 import threading
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import numpy as np
+
+from jellyamp_server.config import ConfigError
 
 if TYPE_CHECKING:
     from jellyamp_server.sonic.index import LibraryIndex
@@ -29,6 +33,14 @@ logger = logging.getLogger(__name__)
 
 # Bump on any incompatible change to SCHEMA; old databases are then reset.
 SCHEMA_VERSION = 2
+
+# Rebuilding the index takes about a second per 50 000 tracks, and a running
+# scan writes a track every few hundred milliseconds. Once a build takes longer
+# than INDEX_REUSE_MIN_BUILD_SECONDS, the previous index keeps answering for
+# INDEX_REUSE_FACTOR times the build duration (so at most ~10 % of the time
+# goes into rebuilding); smaller libraries always see the latest write.
+INDEX_REUSE_MIN_BUILD_SECONDS = 0.1
+INDEX_REUSE_FACTOR = 10.0
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS tracks (
@@ -85,8 +97,26 @@ class TrackRecord:
     extractor: str = ""
 
 
+def check_writable(path: str | Path) -> None:
+    """Raises ConfigError when the database cannot be created at `path`."""
+    directory = Path(path).parent
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryFile(dir=directory):
+            pass
+    except OSError as error:
+        raise ConfigError(
+            f"DATABASE_PATH={str(path)!r}: cannot write to {str(directory)!r} ({error.strerror}). "
+            "With a bind mount, give the directory to the container's user: "
+            "`chown 10001:10001 <directory>`."
+        ) from error
+
+
 class EmbeddingStore:
-    """All access is serialized by a lock; SQLite work here is microseconds."""
+    """All database access is serialized by a lock and takes microseconds.
+
+    The expensive part, building the similarity index, happens outside that
+    lock so other requests are answered meanwhile."""
 
     _COLUMNS = (
         "item_id, artist_id, album_id, embedding, integrated_lufs, true_peak, genres, year, "
@@ -110,6 +140,11 @@ class EmbeddingStore:
         self._standardize = standardize
         self._weights = weights
         self._index: LibraryIndex | None = None
+        # Counts writes that affect the index; compared with the count at build time.
+        self._writes = 0
+        self._indexed_writes = -1
+        self._reuse_until = 0.0
+        self._build_lock = threading.Lock()
         self._init_schema()
 
     def _init_schema(self) -> None:
@@ -165,7 +200,7 @@ class EmbeddingStore:
             )
             self._conn.execute("DELETE FROM failures WHERE item_id = ?", (record.item_id,))
             self._conn.commit()
-            self._index = None
+            self._writes += 1
 
     def update_metadata(self, records: list[TrackRecord]) -> int:
         """Refreshes tags of already-analyzed tracks (retagged in Jellyfin)."""
@@ -192,10 +227,11 @@ class EmbeddingStore:
                 changed += cursor.rowcount
             if changed:
                 self._conn.commit()
-                self._index = None
+                self._writes += 1
         return changed
 
     def delete(self, item_ids: list[str]) -> int:
+        """Forgets these tracks and their failures; returns how many tracks were stored."""
         if not item_ids:
             return 0
         with self._lock:
@@ -206,7 +242,7 @@ class EmbeddingStore:
                 ).rowcount
                 self._conn.execute("DELETE FROM failures WHERE item_id = ?", (item_id,))
             self._conn.commit()
-            self._index = None
+            self._writes += 1
             return removed
 
     def get(self, item_id: str) -> TrackRecord | None:
@@ -256,12 +292,37 @@ class EmbeddingStore:
         """Cached similarity index over the active extractor's tracks."""
         from jellyamp_server.sonic.index import LibraryIndex
 
-        with self._lock:
-            if self._index is None:
-                self._index = LibraryIndex(
-                    self.all_tracks(), standardize=self._standardize, weights=self._weights
+        current = self._usable_index()
+        if current is not None:
+            return current
+        with self._build_lock:
+            # Someone else may have built it while this thread waited.
+            current = self._usable_index()
+            if current is not None:
+                return current
+            started = time.monotonic()
+            # Read before loading: a write during the build leaves the result outdated.
+            writes = self._writes
+            built = LibraryIndex(
+                self.all_tracks(), standardize=self._standardize, weights=self._weights
+            )
+            finished = time.monotonic()
+            duration = finished - started
+            reuse = duration * INDEX_REUSE_FACTOR
+            with self._lock:
+                self._index = built
+                self._indexed_writes = writes
+                self._reuse_until = (
+                    finished + reuse if duration > INDEX_REUSE_MIN_BUILD_SECONDS else 0.0
                 )
-            return self._index
+            return built
+
+    def _usable_index(self) -> "LibraryIndex | None":
+        with self._lock:
+            up_to_date = self._indexed_writes == self._writes
+            if up_to_date or time.monotonic() < self._reuse_until:
+                return self._index
+            return None
 
     @staticmethod
     def _record(row: tuple) -> TrackRecord:
@@ -314,6 +375,11 @@ class EmbeddingStore:
                     (self._active or "", max_attempts),
                 )
             }
+
+    def failed_ids(self) -> set[str]:
+        """Every track with a recorded failure, whichever extractor it was."""
+        with self._lock:
+            return {row[0] for row in self._conn.execute("SELECT item_id FROM failures")}
 
     def failures(self, limit: int = 50) -> list[dict]:
         with self._lock:

@@ -1,18 +1,23 @@
 """API behaviour beyond the fixture shapes: truthful capabilities, scan
 status and trigger, parameter validation, mixes, and Sonic Sage."""
 
+import asyncio
 import json
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
 from conftest import FakeExtractor, FakeJellyfin, jellyfin_item, make_track
 from fastapi.testclient import TestClient
 
+from jellyamp_server import main
 from jellyamp_server.analysis.base import ident
 from jellyamp_server.config import settings
 from jellyamp_server.main import create_app
 from jellyamp_server.sonic import mixes, sage
+from jellyamp_server.sonic.index import LibraryIndex
 from jellyamp_server.store import EmbeddingStore
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -133,6 +138,77 @@ def test_info_does_not_list_the_library_and_survives_jellyfin_outage():
         jellyfin.down = True
         body = client.get("/api/v1/info", headers=AUTH).json()
         assert body["jellyfinServerId"] == "jellyfin-server-id"  # cached
+
+
+def test_info_does_not_wait_for_a_hanging_jellyfin(monkeypatch):
+    monkeypatch.setattr(main, "SERVER_ID_TIMEOUT_SECONDS", 0.05)
+
+    class Hanging(FakeJellyfin):
+        asked = 0
+
+        async def server_id(self) -> str:
+            self.asked += 1
+            await asyncio.sleep(30)
+            return "never"
+
+    jellyfin = Hanging()
+    with client_for(jellyfin=jellyfin) as client:
+        started = time.monotonic()
+        for _ in range(5):
+            body = client.get("/api/v1/info", headers=AUTH).json()
+            assert body["jellyfinServerId"] == ""
+            assert body["tracksAnalyzed"] == 18
+        assert time.monotonic() - started < 5
+        assert jellyfin.asked == 1  # not on every poll
+
+
+def test_health_check_answers_while_the_index_is_being_built(monkeypatch):
+    building, release = threading.Event(), threading.Event()
+    original = LibraryIndex.__init__
+
+    def slow(self, *args, **kwargs):
+        building.set()
+        assert release.wait(10)
+        original(self, *args, **kwargs)
+
+    monkeypatch.setattr(LibraryIndex, "__init__", slow)
+    with client_for() as client, ThreadPoolExecutor() as pool:
+        paths = [
+            "/api/v1/similar/tracks/rock-0",
+            "/api/v1/adventure?from=rock-0&to=jazz-0",
+            "/api/v1/mixes?userId=u1",
+        ]
+        waiting = [pool.submit(client.get, path, headers=AUTH) for path in paths]
+        try:
+            assert building.wait(5)
+            others = [
+                pool.submit(client.get, "/healthz"),
+                pool.submit(client.get, "/api/v1/info", headers=AUTH),
+            ]
+            assert [other.result(timeout=5).status_code for other in others] == [200, 200]
+            assert not any(request.done() for request in waiting)
+        finally:
+            release.set()
+        assert [request.result(timeout=5).status_code for request in waiting] == [200] * 3
+
+
+def test_oversized_bodies_are_rejected_before_anything_else():
+    def chunks():
+        for _ in range(100):
+            yield b"x" * 10_000
+
+    with client_for() as client:
+        # No API key: this must hold for anyone who can reach the port.
+        declared = client.post("/api/v1/stations", content=b"x" * 1_000_000)
+        chunked = client.post("/api/v1/sage", content=chunks())
+        assert (declared.status_code, chunked.status_code) == (413, 413)
+        assert declared.json() == {"detail": "request body too large"}
+
+        # The longest valid prompt passes (409: no model configured here).
+        largest = client.post(
+            "/api/v1/sage", headers=AUTH, json={"prompt": "\N{MUSICAL SYMBOL G CLEF}" * 1000}
+        )
+        assert largest.status_code == 409
 
 
 def wait_for_idle(client: TestClient) -> dict:

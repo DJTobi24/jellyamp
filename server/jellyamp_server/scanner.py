@@ -25,6 +25,10 @@ logger = logging.getLogger(__name__)
 # instead of burning every pending track's retry budget on an outage.
 MAX_CONSECUTIVE_NETWORK_ERRORS = 5
 
+# Answers that say something about the server (or a proxy in front of it), not
+# about the requested track: Jellyfin sends 503 to everything while it starts.
+SERVER_LEVEL_STATUS = frozenset({401, 403, 429, 502, 503, 504})
+
 LIBRARY_TOTAL_KEY = "library_total"
 
 
@@ -124,7 +128,8 @@ class Scanner:
 
         stored = self._store.stored_ids()
         if tracks or not stored:
-            self.status.removed = self._store.delete(sorted(stored - tracks.keys()))
+            gone = (stored | self._store.failed_ids()) - tracks.keys()
+            self.status.removed = self._store.delete(sorted(gone))
         else:
             # An empty listing next to a populated store is far more likely an
             # unmounted library than a user deleting everything: keep the data.
@@ -190,12 +195,15 @@ class Scanner:
             except httpx.ReadTimeout:
                 # Connected fine but this item's transcode never delivered.
                 self._fail(item_id, "Jellyfin timed out transcoding the track")
-            except httpx.TransportError as error:
-                # Jellyfin's fault, not the track's: do not count an attempt.
-                self.status._network_errors += 1
-                logger.warning("fetching %s failed: %s", item_id, _describe(error))
-            except (AnalysisError, httpx.HTTPStatusError) as error:
-                self._fail(item_id, _describe(error))
+            except (httpx.TransportError, httpx.HTTPStatusError) as error:
+                if _is_outage(error):
+                    # Jellyfin's fault, not the track's: do not count an attempt.
+                    self.status._network_errors += 1
+                    logger.warning("fetching %s failed: %s", item_id, _describe(error))
+                else:
+                    self._fail(item_id, _describe(error))
+            except AnalysisError as error:
+                self._fail(item_id, str(error))
             except Exception as error:  # noqa: BLE001 - one bad file must not stop the scan
                 logger.exception("analysis crashed for %s", item_id)
                 self._fail(item_id, f"{type(error).__name__}: {error}")
@@ -215,6 +223,12 @@ class Scanner:
 def _record(meta: dict[str, Any], embedding) -> TrackRecord:
     fields = {key: value for key, value in meta.items() if key != "duration"}
     return TrackRecord(embedding=embedding, **fields)
+
+
+def _is_outage(error: httpx.HTTPError) -> bool:
+    if isinstance(error, httpx.HTTPStatusError):
+        return error.response.status_code in SERVER_LEVEL_STATUS
+    return True
 
 
 def _describe(error: Exception) -> str:
