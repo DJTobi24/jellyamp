@@ -46,7 +46,7 @@ other; there are no third-party Swift dependencies.
 
 | Package | Responsibility | Main types |
 |---|---|---|
-| `JellyampCore` | Models and every decision that needs no Apple framework | `Track`/`Album`/`Artist`/`Playlist`, `PlayQueue`, `PlayerEngine` (protocol), `CrossfadeCurve`, `SweetFadePlanner`, `LoudnessLeveler`, `SilenceGate`, `SleepTimer`, `PlaybackProfile`, `PlaybackReporter`, `SpectrumBands`, `LyricsTimeline`, `PagedListState`, `SearchRanker`, `DownloadIndex`, `OfflineCatalog`, `OfflineStateTracker`, `SmartSyncPlanner`, `StationSession`, `StationCatalog`, `ScrobbleCoordinator`, `ScrobbleEngine`, `LastFMClient`, `ListenBrainzClient`, `CarPlayListBuilder`, `VoiceMatcher`, `AppSettings`, `BoundedJSONCache`, `HTTPTransport` |
+| `JellyampCore` | Models and every decision that needs no Apple framework | `Track`/`Album`/`Artist`/`Playlist`, `PlayQueue`, `PlayerEngine` (protocol), `CrossfadeCurve`, `SweetFadePlanner`, `LoudnessLeveler`, `SilenceGate`, `SleepTimer`, `PlaybackFailure`, `AudioPayload`, `InterruptionPolicy`, `PlaybackProfile`, `PlaybackReporter`, `SpectrumBands`, `LyricsTimeline`, `PagedListState`, `SearchRanker`, `DownloadIndex`, `OfflineCatalog`, `OfflineStateTracker`, `SmartSyncPlanner`, `StationSession`, `StationCatalog`, `ScrobbleCoordinator`, `ScrobbleEngine`, `LastFMClient`, `ListenBrainzClient`, `CarPlayListBuilder`, `VoiceMatcher`, `AppSettings`, `BoundedJSONCache`, `HTTPTransport` |
 | `JellyfinBackend` | Jellyfin REST (hand-written; no SDK), mapped to Core models | `JellyfinSession`, `JellyfinAuthenticator` (password, Quick Connect, token validation), `JellyfinServerDiscovery`, `MusicLibraryProviding` + `MusicLibraryAPI`, `LibraryBrowseAPI` (paged/sorted/filtered), `LibraryLookupAPI`, `InstantMixAPI`, `LyricsAPI`, `PlaybackReportingAPI`, `StreamURLBuilder`, `ImageURLBuilder`, `OfflineLibrary`, `UnauthorizedReportingTransport` |
 | `SonicClient` | The seam to the companion server | `SonicProviding`, `SonicCapabilities`, `SonicAPIClient`, `SonicServerDiscovery`, `JellyfinFallbackSonicProvider` |
 
@@ -154,6 +154,12 @@ the container and `PlayerStateModel` through the SwiftUI environment.
    are joined without a fade, everything else crossfades for the configured
    duration. When the queue runs low, autoplay appends similar tracks.
 
+When a track does not play, `PlayerStateModel.failure` holds the reason as a
+`PlaybackFailure` (Core; localized through `CoreStrings`). Now Playing and the
+mini player show its message; the container adds a toast with "Try Again", or
+"Skipped …" if the engine moved on, and re-validates the session when the
+reason is `unauthorized`.
+
 ### Download an album and browse offline
 
 1. The download button calls `DownloadManager.download(album:tracks:)`, which
@@ -162,7 +168,10 @@ the container and `PlayerStateModel` through the SwiftUI environment.
    `BackgroundDownloadSession` transfers the original files from
    `/Items/{id}/Download` in a background `URLSession`, so transfers continue
    while the app is suspended. Files and the index live under
-   `Application Support/Downloads/`.
+   `Application Support/Downloads/` (demo mode: `DemoDownloads/`, so trying
+   the demo never touches real downloads). A response that is not audio
+   (`AudioPayload`: empty, HTML, XML, JSON) counts as a failed transfer; a
+   saved file like that is ignored by playback and fetched again.
 3. `OfflineStateTracker` decides per request whether the library is offline:
    offline mode switched on, no network path, or a request that just failed
    for connectivity reasons (then the server is left alone until a periodic

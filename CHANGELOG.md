@@ -135,6 +135,12 @@ for known limitations.
   HLS URLs broken by `startTimeTicks`, search terms with trailing spaces, one
   undecodable item failing a whole page.
 - Search no longer hangs when one of its parallel requests fails.
+- A track that does not play says why (sign-in expired, server unreachable,
+  file missing, format not supported, …) and offers "Try Again"; station and
+  mix errors are no longer silent.
+- Error pages are never saved as downloaded songs; damaged downloads are
+  found and fetched again. Trying the demo no longer deletes real downloads,
+  and smart sync keeps downloaded mixes while the sonic server is away.
 - Lyrics: odd lines are tolerated and an empty answer means "no lyrics".
 
 ### Removed

@@ -107,13 +107,16 @@ Library and offline:
 - While offline, favorites and playlists cannot be changed; changes are not
   queued.
 - Offline browsing covers downloaded music only.
+- Downloads keep the original file. Formats the audio engine cannot decode
+  itself (Ogg Vorbis, Opus, WMA, PCM WAV) are transcoded by the server when
+  streaming, so their downloads do not play while offline.
 - The sonic "similar tracks" and "similar artists" sections exist as views
   but are not placed on a screen; the artist page uses Jellyfin's
   metadata-based similar artists.
 
 App and platform:
 
-- The UI is in English and German (738 strings, catalog written by hand and
+- The UI is in English and German (746 strings, catalog written by hand and
   checked by `scripts/check-localization.py`); the German has not been read
   on a device yet. Siri phrases use a legacy `.strings` table.
 - Dark appearance only.
