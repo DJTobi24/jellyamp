@@ -93,4 +93,11 @@ final class StreamFetchPlanTests: XCTestCase {
         XCTAssertEqual(plan.completed(withError: false), .finished)
         XCTAssertEqual(broken.completed(withError: true), .fail(.unreachable))
     }
+
+    func testUncompressedFilesArePlayedAsTheyAre() {
+        for codec in ["pcm_s16le", "pcm_s24le", "pcm_s16be", "PCM_F32LE"] {
+            let track = Track(id: "w", title: "w", artistName: "", duration: 3, container: "wav", codec: codec, bitrate: 1_411_200)
+            XCTAssertEqual(PlaybackProfile(maxBitrateWifi: nil).request(for: track, network: .wifi), .directPlay, codec)
+        }
+    }
 }

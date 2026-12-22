@@ -108,7 +108,7 @@ Library and offline:
   queued.
 - Offline browsing covers downloaded music only.
 - Downloads keep the original file. Formats the audio engine cannot decode
-  itself (Ogg Vorbis, Opus, WMA, PCM WAV) are transcoded by the server when
+  itself (Ogg Vorbis, Opus, WMA) are transcoded by the server when
   streaming, so their downloads do not play while offline.
 - The sonic "similar tracks" and "similar artists" sections exist as views
   but are not placed on a screen; the artist page uses Jellyfin's
@@ -116,7 +116,7 @@ Library and offline:
 
 App and platform:
 
-- The UI is in English and German (746 strings, catalog written by hand and
+- The UI is in English and German (745 strings, catalog written by hand and
   checked by `scripts/check-localization.py`); the German has not been read
   on a device yet. Siri phrases use a legacy `.strings` table.
 - Dark appearance only.

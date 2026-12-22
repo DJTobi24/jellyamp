@@ -18,9 +18,15 @@ public enum StreamRequest: Equatable, Sendable {
 /// Pure decision logic: direct play whenever the device can decode the codec
 /// and the bitrate fits the user's caps; otherwise transcode.
 public struct PlaybackProfile: Sendable {
-    /// Codecs AVPlayer can *stream* natively (lowercased). Opus/Vorbis decode
-    /// locally in files but not over progressive HTTP, so they transcode.
-    public static let nativeCodecs: Set<String> = ["flac", "alac", "aac", "mp3", "wav", "aiff", "ac3", "eac3"]
+    /// Codecs the player decodes itself while they stream (lowercased, as
+    /// Jellyfin names them). Everything else — Vorbis, Opus, WMA, … — is
+    /// transcoded by the server. A file that claims one of these and cannot
+    /// be decoded after all falls back to a transcode too.
+    public static let nativeCodecs: Set<String> = [
+        "flac", "alac", "aac", "mp3", "ac3", "eac3",
+        // WAV and AIFF are reported by their sample format.
+        "wav", "aiff", "pcm_s16le", "pcm_s24le", "pcm_s32le", "pcm_f32le", "pcm_s16be", "pcm_s24be", "pcm_s32be",
+    ]
 
     public var maxBitrateWifi: Int?
     public var maxBitrateCellular: Int?

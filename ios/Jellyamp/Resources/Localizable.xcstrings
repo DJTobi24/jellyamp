@@ -1981,16 +1981,6 @@
         }
       }
     },
-    "Couldn't load track." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Titel konnte nicht geladen werden."
-          }
-        }
-      }
-    },
     "Couldn't play “%@”" : {
       "localizations" : {
         "de" : {
