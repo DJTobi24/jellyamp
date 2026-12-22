@@ -2,6 +2,7 @@ name: Audio decoding (Apple)
 
 # The streaming decoder against Apple's real audio stack, format by format.
 # Fast (no simulator, no Xcode project), so it runs on every audio change.
+# A change under scripts/ or ios/ also restarts ios.yml; one to this file does not.
 on:
   workflow_dispatch:
   push:

@@ -2,7 +2,8 @@
 
 Jellyamp 1.0.0 is feature-complete and prepared for App Store submission. It
 is **not published yet**: the remaining steps need the Apple Developer
-account holder (see [RELEASE.md](RELEASE.md)) and a pass on a real device.
+account holder (see [RELEASE.md](RELEASE.md)) and the rest of the pass on a
+real device (below).
 
 This page records what the original five-phase plan promised, what 1.0
 contains, what it does not, and what comes next. ✅ means the code exists and
@@ -123,7 +124,11 @@ App and platform:
 - Self-signed HTTPS certificates are rejected.
 - No widgets, no Live Activities, no Apple Watch app.
 - App unit tests and UI tests run in the built-in demo mode on CI
-  simulators ([TESTING.md](TESTING.md)); nothing has been heard on a device.
+  simulators ([TESTING.md](TESTING.md)).
+- On an iPhone, against a Jellyfin 12 server, MP3 has been played so far:
+  streamed and downloaded, with seeking and skipping. Not tried there: other
+  formats, crossfade, lock screen, interruptions (calls, Siri), AirPlay, a
+  poor connection.
 
 Companion server:
 
@@ -145,7 +150,7 @@ Release:
 
 Roughly in order of value:
 
-1. Device verification of the audio engine, then sample-accurate gapless
+1. The rest of the device pass for the audio engine (see above), then sample-accurate gapless
    (`GaplessPlan` and `SilenceTrimmer` in Core are the prepared pieces).
 2. German proof-reading on a device.
 3. CarPlay: request the entitlement, test on a head unit, switch it on.
