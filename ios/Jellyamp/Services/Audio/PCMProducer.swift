@@ -38,6 +38,11 @@ final class FilePCMProducer: PCMProducer {
     private var converter: AVAudioConverter?
     private var inputBuffer: AVAudioPCMBuffer?
     private var reachedEnd = false
+    /// The file ended (or could not be read on) well before its length.
+    private var isTruncated: Bool {
+        guard let file else { return false }
+        return Double(file.length - file.framePosition) > file.processingFormat.sampleRate
+    }
 
     init(url: URL, startTime: TimeInterval, outputFormat: AVAudioFormat) {
         self.url = url
@@ -89,7 +94,7 @@ final class FilePCMProducer: PCMProducer {
             return inputBuffer
         }
         if output.frameLength > 0 { return .buffer(output) }
-        return status == .error ? .failed(.unsupportedFormat) : .finished
+        return status == .error || isTruncated ? .failed(.unsupportedFormat) : .finished
     }
 
     func stop() {

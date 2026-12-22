@@ -29,6 +29,10 @@ final class AudioEnginePlayer: NSObject, PlayerEngine, ObservableObject, AudioSp
         var generation = 0
         /// The source has run dry; the node is paused until there is audio.
         var isStarving = false
+        /// Seconds the node's clock ran on with nothing left to play: it is
+        /// only told that it ran dry one output latency later (seconds, over
+        /// AirPlay).
+        var clockSurplus: TimeInterval = 0
         /// How the source ended, once it has.
         var end: StreamingAudioSource.End?
         var player: AVAudioPlayerNode { scheduler.player }
@@ -46,6 +50,8 @@ final class AudioEnginePlayer: NSObject, PlayerEngine, ObservableObject, AudioSp
         var request: StreamRequest
         var quality: AudioQualityInfo
         let silenceGate: SilenceGate?
+        /// Offline mode is a promise not to use the network.
+        let isOffline: Bool
 
         /// Jellyfin's `PlayMethod` for playback reports.
         var playMethod: String { quality.delivery == .transcoded ? "Transcode" : "DirectPlay" }
@@ -127,6 +133,8 @@ final class AudioEnginePlayer: NSObject, PlayerEngine, ObservableObject, AudioSp
     private var prepareGeneration = 0
     /// Where a track that broke off for good can be picked up by `play()`.
     private var resumePosition: TimeInterval = 0
+    /// …and that its start has already been reported to the server.
+    private var resumesReportedTrack = false
     /// Tracks whose original file this device cannot decode: asked for as a
     /// transcode right away from then on.
     private var needsTranscode: Set<String> = []
@@ -240,6 +248,7 @@ final class AudioEnginePlayer: NSObject, PlayerEngine, ObservableObject, AudioSp
             // The system stopped the engine underneath us (interruption,
             // route change). What was scheduled is not reliably still there,
             // so rebuild the track at the position it had reached.
+            publish(state: .loading(trackID: track.id), track: track)
             restartCurrentTrack(at: currentTime)
             reportStateChange()
             return
@@ -462,6 +471,7 @@ final class AudioEnginePlayer: NSObject, PlayerEngine, ObservableObject, AudioSp
         intendsToPlay = true
         failedIncomingTrackID = nil
         resumePosition = 0
+        resumesReportedTrack = false
         // Where the last track that actually started had got to, for its
         // final report (skipping twice quickly must not report 0).
         let previousPosition = (startPending && pendingIsNewTrack) ? pendingPreviousPosition : currentTime
@@ -485,7 +495,7 @@ final class AudioEnginePlayer: NSObject, PlayerEngine, ObservableObject, AudioSp
         // the chain is still sounding the *previous* track.
         // The same holds when nothing is attached at all (track parked by
         // the sleep timer, or failed): this load is its first start.
-        let replacesFirstStart = startPending ? pendingIsNewTrack : active.source == nil
+        let replacesFirstStart = startPending ? pendingIsNewTrack : (active.source == nil && !resumesReportedTrack)
         let previousPosition = replacesFirstStart ? pendingPreviousPosition : time
         cancelTransition()
         beginStart(of: track, at: time, isNewTrack: replacesFirstStart, previousPosition: previousPosition)
@@ -535,20 +545,25 @@ final class AudioEnginePlayer: NSObject, PlayerEngine, ObservableObject, AudioSp
         let plan: StreamPlan
         switch result {
         case .failure(let failure):
-            if isNewTrack { handleLoadFailure(of: track, failure, at: startOffset) } else { handleSeekFailure(of: track, failure) }
+            if isNewTrack {
+                // The track before this one ends here, whatever comes next.
+                report(reporter.stopped(at: previousPosition))
+                handleLoadFailure(of: track, failure, at: startOffset)
+            } else { handleSeekFailure(of: track, failure) }
             return
         case .success(let opened):
             source = opened.source
             plan = opened.plan
         }
         resumePosition = 0
+        resumesReportedTrack = false
         if plan.request != planned.request { needsTranscode.insert(track.id) }
         failurePolicy.recordSuccess()
         // A seek while paused stays paused: the buffers are scheduled and the
         // node starts with the next play().
         play(track, source: source, on: active, startOffset: startOffset, startNode: intendsToPlay)
         if intendsToPlay, !engine.isRunning {
-            handleEngineStartFailure(of: track)
+            handleEngineStartFailure(of: track, at: startOffset, isNewTrack: isNewTrack)
             return
         }
         currentPlayMethod = plan.playMethod
@@ -593,13 +608,15 @@ final class AudioEnginePlayer: NSObject, PlayerEngine, ObservableObject, AudioSp
     /// or the route is in the middle of changing). The track is reported as
     /// failed and playback stops; it is not skipped, because the next track
     /// would meet the same engine. The next `play()` tries again from the
-    /// top (nothing is attached).
-    private func handleEngineStartFailure(of track: Track) {
+    /// same position.
+    private func handleEngineStartFailure(of track: Track, at position: TimeInterval, isNewTrack: Bool) {
         log.error("engine not running — cannot start \"\(track.title, privacy: .public)\"")
         active.source?.stop()
         active.player.stop()
         active.source = nil
         intendsToPlay = false
+        resumePosition = position
+        resumesReportedTrack = !isNewTrack
         publish(.audioOutputUnavailable, of: track)
     }
 
@@ -614,7 +631,16 @@ final class AudioEnginePlayer: NSObject, PlayerEngine, ObservableObject, AudioSp
             return
         }
         setCurrentTime(active.lastPosition)
-        guard let end = active.end else { return }
+        guard let end = active.end else {
+            guard intendsToPlay else { return }
+            // Playing was asked for: the old audio must really go on. It
+            // cannot when the engine was stopped, which is why the track was
+            // being rebuilt in the first place.
+            guard engine.isRunning else { stopHere(failure, in: track, at: active.lastPosition); return }
+            if !active.isStarving { active.player.play() }
+            publish(state: active.isStarving ? .loading(trackID: track.id) : .playing(trackID: track.id), track: track)
+            return
+        }
         if case .interrupted = end, track.duration - active.lastPosition > 3 {
             stopHere(failure, in: track, at: active.lastPosition)
         } else {
@@ -631,7 +657,9 @@ final class AudioEnginePlayer: NSObject, PlayerEngine, ObservableObject, AudioSp
         active.isStarving = false
         intendsToPlay = false
         resumePosition = position
-        report(reporter.stopped(at: position))
+        // Not a stop report: continuing would then count as another play.
+        resumesReportedTrack = true
+        report(reporter.stateChanged(position: position, isPaused: true, now: monotonicNow))
         publish(failure, of: track)
     }
 
@@ -644,6 +672,7 @@ final class AudioEnginePlayer: NSObject, PlayerEngine, ObservableObject, AudioSp
         chain.lastPosition = startOffset
         chain.isStarving = false
         chain.end = nil
+        chain.clockSurplus = 0
         let generation = chain.generation + 1
         chain.generation = generation
         chain.player.stop()
@@ -676,7 +705,12 @@ final class AudioEnginePlayer: NSObject, PlayerEngine, ObservableObject, AudioSp
     private func chainStarving(_ chain: Chain, generation: Int, _ isStarving: Bool) {
         guard chain.generation == generation, chain.source != nil else { return }
         if isStarving {
-            _ = currentSeconds(of: chain)   // remember the position before the node stops telling it
+            // Remember the position before the node stops telling it.
+            if let source = chain.source {
+                let shown = currentSeconds(of: chain) - chain.startOffset - source.skippedSeconds
+                chain.clockSurplus += max(0, shown - source.scheduledSeconds)
+                _ = currentSeconds(of: chain)
+            }
             chain.player.pause()
         }
         chain.isStarving = isStarving
@@ -742,6 +776,7 @@ final class AudioEnginePlayer: NSObject, PlayerEngine, ObservableObject, AudioSp
         guard let next = queue.advance() else { stop(); return }
         intendsToPlay = false
         resumePosition = 0
+        resumesReportedTrack = false
         _ = bumpStartGeneration()
         active.source?.stop()
         active.player.stop()
@@ -758,6 +793,8 @@ final class AudioEnginePlayer: NSObject, PlayerEngine, ObservableObject, AudioSp
         intendsToPlay = false
         _ = bumpStartGeneration()   // a start that is still loading must not begin after the stop
         discardPrepared()
+        resumePosition = 0
+        resumesReportedTrack = false
         active.source?.stop()
         idle.source?.stop()
         active.player.stop()
@@ -886,6 +923,7 @@ final class AudioEnginePlayer: NSObject, PlayerEngine, ObservableObject, AudioSp
         chain.lastPosition = 0
         chain.isStarving = false
         chain.end = nil
+        chain.clockSurplus = 0
         let generation = chain.generation + 1
         chain.generation = generation
         chain.player.stop()
@@ -940,7 +978,11 @@ final class AudioEnginePlayer: NSObject, PlayerEngine, ObservableObject, AudioSp
         }
         incomingPlan = nil
         setCurrentTime(currentSeconds(of: active))
-        publish(state: active.isStarving ? .loading(trackID: next.id) : .playing(trackID: next.id), track: next)
+        if intendsToPlay {
+            publish(state: active.isStarving ? .loading(trackID: next.id) : .playing(trackID: next.id), track: next)
+        } else {
+            publish(state: .paused(trackID: next.id), track: next)
+        }
         publishQueue()
         report(reporter.trackStarted(id: next.id, at: 0, previousPosition: outgoingPosition))
         requestLoudness()
@@ -968,6 +1010,8 @@ final class AudioEnginePlayer: NSObject, PlayerEngine, ObservableObject, AudioSp
     private func queueEdited() {
         guard transition == .crossfading, queue.nextTrack?.id != incomingTrack?.id else { return }
         cancelTransition()
+        // Its end was waiting for the incoming track that is now gone.
+        if active.end != nil { trackFinished() }
     }
 
     // MARK: - Engine recovery
@@ -1103,7 +1147,7 @@ final class AudioEnginePlayer: NSObject, PlayerEngine, ObservableObject, AudioSp
         // Silence compression drops buffers the node never sees; add them
         // back so this is the position in the file (0 when the feature is off).
         let position = chain.startOffset + Double(playerTime.sampleTime) / playerTime.sampleRate
-            + (chain.source?.skippedSeconds ?? 0)
+            + (chain.source?.skippedSeconds ?? 0) - chain.clockSurplus
         chain.lastPosition = position
         return position
     }
@@ -1137,7 +1181,8 @@ final class AudioEnginePlayer: NSObject, PlayerEngine, ObservableObject, AudioSp
             localURL: localURL,
             request: request,
             quality: AudioQualityInfo(track: track, request: request, isDownloaded: localURL != nil),
-            silenceGate: settings.silenceCompressionEnabled ? SilenceGate() : nil
+            silenceGate: settings.silenceCompressionEnabled ? SilenceGate() : nil,
+            isOffline: settings.offlineModeEnabled
         )
     }
 
@@ -1165,8 +1210,7 @@ final class AudioEnginePlayer: NSObject, PlayerEngine, ObservableObject, AudioSp
             remotePlan.quality = AudioQualityInfo(track: track, request: plan.request, isDownloaded: false)
         }
 
-        // Offline mode is a promise not to use the network.
-        guard !settings.offlineModeEnabled else { return .failure(.serverUnreachable) }
+        guard !plan.isOffline else { return .failure(.serverUnreachable) }
 
         let headers = ["Authorization": session.authorizationHeader]
         let original = StreamURLBuilder.url(for: track.id, request: .directPlay, session: session)

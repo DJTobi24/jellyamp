@@ -27,7 +27,7 @@ python3 -m venv .venv && .venv/bin/pip install -e ".[dev]"
 Re-run `xcodegen generate` after changing `ios/project.yml`, after adding or
 removing source files, and after editing `Signing.xcconfig`.
 
-A throwaway Jellyfin 10.10.7 with a synthetic, copyright-free library (34
+A throwaway Jellyfin 12.4 with a synthetic, copyright-free library (34
 tracks, cover art, lyrics, user `demo` / `demo`) for tests and screenshots:
 
 ```sh
@@ -42,7 +42,7 @@ simulation.
 
 | Layer | Command | Notes |
 |---|---|---|
-| Swift packages | `make test-core` | Runs `swift test` for the three packages in the `swift:6.0` container. If Docker Hub is blocked: `make test-core SWIFT_IMAGE=mirror.gcr.io/library/swift:6.0`. On a Mac, `swift test` inside a package works too |
+| Swift packages | `make test-core` | Runs `swift test` for the four packages in the `swift:6.4` container. If Docker Hub is blocked: `make test-core SWIFT_IMAGE=mirror.gcr.io/library/swift:6.4`. On a Mac, `swift test` inside a package works too |
 | Jellyfin API, live | see below | Needs the dev Jellyfin; every live test skips itself without the variables |
 | Audio engine control flow | `scripts/engine-sim/run.sh` | Compiles the real `AudioEnginePlayer` against fake audio nodes and plays scenarios; about a minute. Proves the state machine, not the sound |
 | Server | `cd server && .venv/bin/pytest -q && .venv/bin/ruff check .` | DSP tests are skipped without `ffmpeg` on PATH. End-to-end: `JELLYFIN_URL=… JELLYFIN_API_KEY=… .venv/bin/pytest -m integration -s` |
@@ -63,7 +63,7 @@ In the Swift container, from the repository root:
 ```sh
 docker run --rm --network host \
   -e JELLYFIN_TEST_URL=http://localhost:8096 -e JELLYFIN_TEST_USER=demo -e JELLYFIN_TEST_PASSWORD=demo \
-  -v "$PWD":/w -w /w/ios/Packages/JellyfinBackend swift:6.0 swift test --filter JellyfinLiveTests
+  -v "$PWD":/w -w /w/ios/Packages/JellyfinBackend swift:6.4 swift test --filter JellyfinLiveTests
 ```
 
 If a build fails with "PCH was compiled with module cache path …", the

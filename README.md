@@ -111,7 +111,7 @@ lives in three Swift packages that build on Linux.
 
 ```sh
 # Swift packages
-make test-core SWIFT_IMAGE=mirror.gcr.io/library/swift:6.0   # or plain `make test-core` with Docker Hub
+make test-core SWIFT_IMAGE=mirror.gcr.io/library/swift:6.4   # or plain `make test-core` with Docker Hub
 
 # Companion server
 cd server

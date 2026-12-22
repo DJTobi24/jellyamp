@@ -247,8 +247,8 @@ database from another schema version is reset automatically.
 
 | Layer | What it proves | Where it runs |
 |---|---|---|
-| Package unit tests (`swift test` in each package) | All Core logic, request building and response mapping against canned responses, the Sonic client against the shared fixtures | Linux: `core-linux.yml`, locally in the `swift:6.0` container |
-| Live Jellyfin suite (`JellyfinLiveTests`, plus the opt-in sign-in and playback-report integration tests) | The whole Jellyfin API layer against a real Jellyfin 10.10.7 with a synthetic library (`scripts/dev-jellyfin/up.sh`); skipped without `JELLYFIN_TEST_*` | Linux: `jellyfin-live` job in `core-linux.yml` |
+| Package unit tests (`swift test` in each package) | All Core logic, request building and response mapping against canned responses, the Sonic client against the shared fixtures | Linux: `core-linux.yml`, locally in the `swift:6.4` container |
+| Live Jellyfin suite (`JellyfinLiveTests`, plus the opt-in sign-in and playback-report integration tests) | The whole Jellyfin API layer against a real Jellyfin (10.10.7, 10.11.11 and 12.4) with a synthetic library (`scripts/dev-jellyfin/up.sh`); skipped without `JELLYFIN_TEST_*` | Linux: `jellyfin-live` job in `core-linux.yml` |
 | Engine simulation (`scripts/engine-sim/run.sh`) | The control flow of the real `AudioEnginePlayer` compiled against fake audio nodes: skips, seeks, crossfade, failures, sleep timer, reports. Not sound | Linux, on demand (not in CI) |
 | Server tests (`pytest`, `ruff`) | API contract, scanner, store, sonic math, DSP analysis (needs ffmpeg); an opt-in end-to-end test against a real Jellyfin | Linux: `server.yml`, which also builds and starts the Docker image |
 | App target | It compiles, links, archives for Release, and the archive contains what the App Store needs. `JellyampTests` covers persistence, demo bootstrap and an audio smoke test; `JellyampUITests` drives the main journeys in demo mode (`ios-ui-tests.yml`, on demand) | macOS: `ios.yml` (`macos-26` runner) |

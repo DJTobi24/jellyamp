@@ -52,9 +52,10 @@ not yet published). Monorepo: `ios/` (SwiftUI app + local SPM packages),
 
 | What | How |
 |---|---|
-| Swift packages | `swift test` inside each package, or `make test-core` (CI: `core-linux.yml`, `swift:6.0` container) |
-| Jellyfin API layer, live | `scripts/dev-jellyfin/up.sh` (Docker, ffmpeg; Jellyfin 10.10.7 + synthetic library, user `demo`/`demo`, env in `/tmp/jellyamp-dev-jellyfin/env`), then in `ios/Packages/JellyfinBackend`: `JELLYFIN_TEST_URL=http://localhost:8096 JELLYFIN_TEST_USER=demo JELLYFIN_TEST_PASSWORD=demo swift test --filter JellyfinLiveTests` (skipped without the variables; in Docker add `--network host` and `-e`; CI: `jellyfin-live` in `core-linux.yml`) |
+| Swift packages | `swift test` inside each package, or `make test-core` (CI: `core-linux.yml`, `swift:6.4` container) |
+| Jellyfin API layer, live | `scripts/dev-jellyfin/up.sh` (Docker, ffmpeg; Jellyfin 12.4 + synthetic library, `JELLYFIN_IMAGE` for another version; CI runs 10.10.7, 10.11.11 and 12.4; user `demo`/`demo`, env in `/tmp/jellyamp-dev-jellyfin/env`), then in `ios/Packages/JellyfinBackend`: `JELLYFIN_TEST_URL=http://localhost:8096 JELLYFIN_TEST_USER=demo JELLYFIN_TEST_PASSWORD=demo swift test --filter JellyfinLiveTests` (skipped without the variables; in Docker add `--network host` and `-e`; CI: `jellyfin-live` in `core-linux.yml`) |
 | Audio engine control flow | `scripts/engine-sim/run.sh` — compiles the real `AudioEnginePlayer` against fake audio nodes in Docker, about a minute; proves state-machine behaviour, not sound. Not in CI |
+| Audio decoding, measured | `scripts/audio-probe/run.sh` — macOS only (CI: `audio-probe.yml` on pushes to `claude/**`): plays every format through the real decoder and a real `AVAudioEngine` rendered offline, and measures length and pitch |
 | Server | `cd server && .venv/bin/pytest -q && .venv/bin/ruff check .` (setup: `python3 -m venv .venv && .venv/bin/pip install -e ".[dev]"`). The DSP tests need `ffmpeg` on PATH and are skipped without it; the 13 `integration` tests need `JELLYFIN_URL` + `JELLYFIN_API_KEY` |
 | Sonic fixtures | `bash scripts/sync-fixtures.sh --check` |
 | Localization | `python3 scripts/check-localization.py` (Linux OK; part of `ios.yml`'s metadata job) |
@@ -64,9 +65,9 @@ not yet published). Monorepo: `ios/` (SwiftUI app + local SPM packages),
 
 Notes for sandboxed environments: Docker Hub blob pulls and swift.org may be
 blocked. The Google mirror usually works (start `dockerd` first if needed):
-`docker run --rm -v $PWD:/w -w /w/ios/Packages/<Pkg> mirror.gcr.io/library/swift:6.0 swift test`
+`docker run --rm -v $PWD:/w -w /w/ios/Packages/<Pkg> mirror.gcr.io/library/swift:6.4 swift test`
 (same prefix for `jellyfin/jellyfin` and `library/python`;
-`make test-core SWIFT_IMAGE=mirror.gcr.io/library/swift:6.0`). Reach a local
+`make test-core SWIFT_IMAGE=mirror.gcr.io/library/swift:6.4`). Reach a local
 Jellyfin with `curl --noproxy '*'`. The server's SQLite file needs no care: a
 database from another schema version is reset on startup.
 
@@ -106,10 +107,13 @@ Swift / build:
   system uptime, …) must be declared in `PrivacyInfo.xcprivacy`;
   `check-appstore-metadata.py` flags undeclared ones.
 
-Jellyfin (measured on 10.10.7; full list and tests in
+Jellyfin (measured on 10.10.7, 10.11.11 and 12.4; full list and tests in
 `docs/JELLYFIN-API-NOTES.md` — add to it and to `JellyfinLiveTests` when a
 new quirk turns up):
 
+- **Jellyfin 12 refuses the old authentication** (`?api_key=`, `X-Emby-Token`,
+  …) with 401. Only the `Authorization: MediaBrowser … Token="…"` header and
+  `?ApiKey=` work, on every version.
 - `/Items` omits `MediaSources`, `Genres` and `ChildCount` unless requested
   via `fields=`; `/Items/Latest` reports `ChildCount` 0 regardless.
 - `/Items?ids=<not a GUID>` drops the filter and answers the unfiltered query
@@ -132,7 +136,6 @@ new quirk turns up):
   token — device IDs must be unique per install (and per test).
 - `NormalizationGain` is only filled after the *Audio Normalization* task
   ran with LUFS scan enabled; a plain library scan measures nothing.
-- `StreamingAudioSource` only schedules packets that arrive with packet
-  descriptions (`handlePackets`), as MP3 and AAC do. Constant-bitrate PCM
-  (WAV, AIFF) is parsed and then dropped, so such a file never starts —
-  which is why the demo audio is AAC, not generated WAV.
+- "The header was parsed" does not mean "it plays". A track counts as open
+  only when its first buffer is decoded (`StreamingAudioSource.open`), and
+  every failure carries a `PlaybackFailure`. Keep it that way.

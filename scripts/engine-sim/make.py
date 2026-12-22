@@ -273,6 +273,7 @@ final class StreamingAudioSource: @unchecked Sendable {
     private var stopped = false
     private var timer: Timer?
     var skippedSeconds: TimeInterval { 0 }
+    var scheduledSeconds: TimeInterval { .infinity }
 
     private init(duration: TimeInterval, startTime: TimeInterval) {
         self.duration = duration

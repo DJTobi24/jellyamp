@@ -31,7 +31,7 @@ cd ios/Packages/JellyfinDemo && swift test      # the demo backend (see "Demo mo
 Without a Swift toolchain, use the container CI uses (from the repo root):
 
 ```sh
-docker run --rm -v "$PWD":/w -w /w/ios/Packages/JellyampCore swift:6.0 swift test
+docker run --rm -v "$PWD":/w -w /w/ios/Packages/JellyampCore swift:6.4 swift test
 ```
 
 The Sonic API fixtures are shared with the server (`server/tests/fixtures`);
@@ -39,7 +39,7 @@ The Sonic API fixtures are shared with the server (`server/tests/fixtures`);
 
 ## 2. Live Jellyfin suite
 
-The same REST clients against a real Jellyfin 10.10.7 holding a synthetic
+The same REST clients against a real Jellyfin (CI: 10.10.7, 10.11.11, 12.4) holding a synthetic
 library — this is what found the server quirks in
 [JELLYFIN-API-NOTES.md](JELLYFIN-API-NOTES.md):
 

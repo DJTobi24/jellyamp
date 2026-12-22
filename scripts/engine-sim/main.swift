@@ -607,6 +607,64 @@ func ownSession(_ session: JellyfinSession) async -> SessionInfo? {
         rig.player.shutdown()
     }
 
+    if scenario(27, "S27 play after an interruption, but the track cannot be reopened: says why, keeps the position") {
+        let rig = Rig(session: session)
+        let a = A(20)
+        rig.player.load(queue: PlayQueue(tracks: [a]))
+        await wait(0.8)
+        rig.player.pause()
+        rig.engine.simulateInterruption()
+        SimWorld.shared.failing = [a.id]
+        SimWorld.shared.reasons = [a.id: .serverUnreachable]
+        let position = rig.time
+        rig.player.play()
+        await wait(0.4)
+        check(!rig.model.isPlaying && !rig.model.isLoading && rig.model.failure == .serverUnreachable, "not playing, with the reason")
+        SimWorld.shared.failing = []
+        rig.player.play()
+        await wait(0.4)
+        check(rig.model.isPlaying && rig.time >= position && rig.playingNodes == 1, "play() continues at \(position) (\(rig.time))")
+
+        // Pause, seek, play before the seek lands — and the seek fails.
+        rig.player.pause()
+        SimWorld.shared.loadDelay = 0.3
+        SimWorld.shared.failing = [a.id]
+        rig.player.seek(to: 10)
+        rig.player.play()
+        await wait(0.6)
+        check(rig.model.isPlaying && !rig.model.isLoading && rig.playingNodes == 1 && rig.time < 5, "a failed seek goes on at the old position (\(rig.time))")
+        rig.player.shutdown()
+    }
+
+    if scenario(28, "S28 the incoming track is removed after the outgoing one has ended") {
+        let rig = Rig(session: session, settings: settings(crossfade: 1))
+        rig.player.load(queue: PlayQueue(tracks: [A(2.5), B(5), C(5)]))
+        await wait(0.5)
+        SimWorld.shared.loadDelay = 1.6
+        await wait(2.2)   // A ended at 2.5, B is still loading
+        check(rig.current == "A", "A has ended, B is loading")
+        rig.player.removeUpNext(at: 0)
+        SimWorld.shared.loadDelay = 0
+        await wait(2.0)
+        check(rig.current == "C" && rig.model.isPlaying && rig.playingNodes == 1, "C plays (\(rig.current ?? "nothing"))")
+        rig.player.shutdown()
+    }
+
+    if scenario(29, "S29 paused while the incoming track loads and the outgoing one has ended") {
+        let rig = Rig(session: session, settings: settings(crossfade: 1))
+        rig.player.load(queue: PlayQueue(tracks: [A(2.5), B(5)]))
+        await wait(0.5)
+        SimWorld.shared.loadDelay = 1.6
+        await wait(2.2)
+        rig.player.pause()
+        await wait(1.2)
+        check(!rig.model.isPlaying && rig.playingNodes == 0, "stays paused")
+        rig.player.play()
+        await wait(0.3)
+        check(rig.current == "B" && rig.model.isPlaying && rig.playingNodes == 1, "B plays on play()")
+        rig.player.shutdown()
+    }
+
     print("\n\(checks - failures)/\(checks) checks passed")
 }
 

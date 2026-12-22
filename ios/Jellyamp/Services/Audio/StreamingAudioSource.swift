@@ -58,6 +58,7 @@ final class StreamingAudioSource: @unchecked Sendable {
     private var silenceGate: SilenceGate?
     private let skippedLock = NSLock()
     private var skippedSecondsStorage: TimeInterval = 0
+    private var scheduledSecondsStorage: TimeInterval = 0
 
     /// Without a single byte or buffer for this long, opening is given up.
     private static let openTimeout: TimeInterval = 20
@@ -69,6 +70,13 @@ final class StreamingAudioSource: @unchecked Sendable {
         skippedLock.lock()
         defer { skippedLock.unlock() }
         return skippedSecondsStorage
+    }
+
+    /// Audio handed to the node so far. Safe to read from any thread.
+    var scheduledSeconds: TimeInterval {
+        skippedLock.lock()
+        defer { skippedLock.unlock() }
+        return scheduledSecondsStorage
     }
 
     private init(input: Input, startTime: TimeInterval, duration: TimeInterval, fileTypeHint: AudioFileTypeID,
@@ -184,6 +192,9 @@ final class StreamingAudioSource: @unchecked Sendable {
     private func schedule(_ buffer: AVAudioPCMBuffer, on node: AVAudioPlayerNode) {
         let frames = buffer.frameLength
         pendingFrames += frames
+        skippedLock.lock()
+        scheduledSecondsStorage += Double(frames) / format.sampleRate
+        skippedLock.unlock()
         node.scheduleBuffer(buffer, completionCallbackType: Self.playedCallback) { [weak self] _ in
             self?.queue.async {
                 guard let self, !self.stopped else { return }
