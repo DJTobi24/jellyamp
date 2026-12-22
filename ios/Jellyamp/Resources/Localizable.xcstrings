@@ -3921,6 +3921,16 @@
         }
       }
     },
+    "No audio output is available right now." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gerade ist keine Audioausgabe verfügbar."
+          }
+        }
+      }
+    },
     "No Downloaded Albums" : {
       "localizations" : {
         "de" : {
@@ -6941,12 +6951,32 @@
         }
       }
     },
+    "The server could not deliver this song (HTTP %lld)." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Der Server konnte diesen Titel nicht liefern (HTTP %lld)."
+          }
+        }
+      }
+    },
     "The server did not accept this request. Shorten the description or choose a different number of tracks." : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Der Server hat diese Anfrage nicht angenommen. Kürze die Beschreibung oder wähle eine andere Anzahl von Titeln."
+          }
+        }
+      }
+    },
+    "The server did not accept your sign-in. Please sign in again." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Der Server hat deine Anmeldung nicht akzeptiert. Bitte melde dich erneut an."
           }
         }
       }
@@ -7171,6 +7201,16 @@
         }
       }
     },
+    "This audio format can't be played." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dieses Audioformat kann nicht abgespielt werden."
+          }
+        }
+      }
+    },
     "This build has no Last.fm API key." : {
       "localizations" : {
         "de" : {
@@ -7257,6 +7297,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Auf diesem Server läuft Jellyfin %1$@. Jellyamp benötigt Jellyfin %2$@ oder neuer – bitte aktualisiere den Server."
+          }
+        }
+      }
+    },
+    "This song could not be played." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dieser Titel konnte nicht abgespielt werden."
           }
         }
       }
@@ -7977,6 +8027,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Deine Jellyfin-Musikbibliothek, überall."
+          }
+        }
+      }
+    },
+    "Your Jellyfin server can't be reached." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dein Jellyfin-Server ist nicht erreichbar."
           }
         }
       }

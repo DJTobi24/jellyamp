@@ -1,7 +1,8 @@
 import Foundation
 
 /// The user-facing phrases Core composes itself: counts, durations, the
-/// titles of generated stations and the fixed scrobbling error messages.
+/// titles of generated stations, playback failures and the fixed scrobbling
+/// error messages.
 ///
 /// Core has no resource bundle (it must build and test on Linux without
 /// Apple's localization APIs), so it only knows the English defaults below.
@@ -32,6 +33,15 @@ public struct CoreStrings: Sendable {
     public var decadeTitle: @Sendable (_ startYear: Int) -> String = { "\($0)s" }
     /// Decade label for tight tiles from its two digits: "80" → "80s".
     public var decadeShortTitle: @Sendable (_ twoDigits: String) -> String = { "\($0)s" }
+
+    /// Why a track does not play (`PlaybackFailure.message`).
+    public var playbackUnauthorized = "The server did not accept your sign-in. Please sign in again."
+    public var playbackNotFound = "This track no longer exists on the server."
+    public var playbackServerUnreachable = "Your Jellyfin server can't be reached."
+    public var playbackServerError: @Sendable (_ httpStatus: Int) -> String = { "The server could not deliver this song (HTTP \($0))." }
+    public var playbackUnsupportedFormat = "This audio format can't be played."
+    public var playbackAudioOutputUnavailable = "No audio output is available right now."
+    public var playbackUnknownFailure = "This song could not be played."
 
     /// Scrobbling problems shown in the settings ("Last error").
     public var scrobbleServiceUnreachable = "The service could not be reached."

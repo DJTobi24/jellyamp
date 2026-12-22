@@ -34,6 +34,16 @@ extension CoreStrings {
         }
         strings.decadeShortTitle = { decade in String(localized: "\(decade)s") }
 
+        strings.playbackUnauthorized = String(localized: "The server did not accept your sign-in. Please sign in again.")
+        strings.playbackNotFound = String(localized: "This track no longer exists on the server.")
+        strings.playbackServerUnreachable = String(localized: "Your Jellyfin server can't be reached.")
+        strings.playbackServerError = { httpStatus in
+            String(localized: "The server could not deliver this song (HTTP \(httpStatus)).")
+        }
+        strings.playbackUnsupportedFormat = String(localized: "This audio format can't be played.")
+        strings.playbackAudioOutputUnavailable = String(localized: "No audio output is available right now.")
+        strings.playbackUnknownFailure = String(localized: "This song could not be played.")
+
         strings.scrobbleServiceUnreachable = String(localized: "The service could not be reached.")
         strings.lastFMSessionRejected = String(localized: "Last.fm no longer accepts this session. Connect again.")
         strings.lastFMUnavailable = { httpStatus in
