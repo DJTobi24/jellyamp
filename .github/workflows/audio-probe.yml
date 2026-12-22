@@ -23,7 +23,14 @@ permissions:
 
 jobs:
   probe:
-    runs-on: xcode-27
+    name: probe (${{ matrix.runner }})
+    # Needs macOS only, no iOS SDK. The Intel runner is there because GitHub
+    # at times has no Apple-silicon machine for hours.
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [xcode-27, macos-15-intel]
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
