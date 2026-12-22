@@ -51,6 +51,10 @@ final class StreamingAudioSource: @unchecked Sendable {
     /// Enough to start again after running dry.
     private let resumeFrames: AVAudioFrameCount
 
+    /// When a buffer counts as played. Offline rendering (audio-probe) has no
+    /// output device and never reports `.dataPlayedBack`.
+    static var playedCallback: AVAudioPlayerNodeCompletionCallbackType = .dataPlayedBack
+
     private var silenceGate: SilenceGate?
     private let skippedLock = NSLock()
     private var skippedSecondsStorage: TimeInterval = 0
@@ -180,7 +184,7 @@ final class StreamingAudioSource: @unchecked Sendable {
     private func schedule(_ buffer: AVAudioPCMBuffer, on node: AVAudioPlayerNode) {
         let frames = buffer.frameLength
         pendingFrames += frames
-        node.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
+        node.scheduleBuffer(buffer, completionCallbackType: Self.playedCallback) { [weak self] _ in
             self?.queue.async {
                 guard let self, !self.stopped else { return }
                 self.pendingFrames -= min(frames, self.pendingFrames)

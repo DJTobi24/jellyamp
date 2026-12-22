@@ -19,11 +19,13 @@ final class Rig {
         node.play()
     }
 
-    /// Renders until `isDone` or `seconds` of audio, pacing itself so that
-    /// the decoder (its own queue, network) can keep up.
-    func render(seconds: Double, until isDone: () -> Bool) throws {
+    /// Renders until `isDone`, at most for `seconds` of real time, pacing
+    /// itself (about eight times real time) so that the decoder (its own
+    /// queue, network) can keep up.
+    func render(atMost seconds: Double, until isDone: () -> Bool) throws {
+        let deadline = Date().addingTimeInterval(seconds)
         let buffer = AVAudioPCMBuffer(pcmFormat: engine.manualRenderingFormat, frameCapacity: 4096)!
-        while Double(left.count) / 44_100 < seconds, !isDone() {
+        while Date() < deadline, !isDone() {
             guard try engine.renderOffline(4096, to: buffer) == .success, let data = buffer.floatChannelData else { continue }
             left.append(contentsOf: UnsafeBufferPointer(start: data[0], count: Int(buffer.frameLength)))
             right.append(contentsOf: UnsafeBufferPointer(start: data[1], count: Int(buffer.frameLength)))
@@ -43,8 +45,10 @@ struct Measurement {
     var leftHz: Double
     var rightHz: Double
 
-    /// Audible time = blocks louder than -46 dBFS; frequency from zero
-    /// crossings over the audible part.
+    /// Audible time = blocks louder than -46 dBFS. Frequency = full waves
+    /// between the first and the last one, so audio missing in the middle or
+    /// played twice shows as a wrong pitch. A wave counts once it swings past
+    /// ±0.05: noise around zero (MP3 encoder padding) is not a wave.
     init(_ rig: Rig) {
         func audible(_ samples: [Float]) -> [Float] {
             var kept: [Float] = []
@@ -57,10 +61,13 @@ struct Measurement {
             return kept
         }
         func frequency(_ samples: [Float]) -> Double {
-            guard samples.count > 4410 else { return 0 }
-            var crossings = 0
-            for index in 1..<samples.count where samples[index - 1] < 0 && samples[index] >= 0 { crossings += 1 }
-            return Double(crossings) / (Double(samples.count) / 44_100)
+            var starts: [Int] = []
+            var armed = false
+            for (index, sample) in samples.enumerated() {
+                if sample < -0.05 { armed = true } else if armed, sample > 0.05 { starts.append(index); armed = false }
+            }
+            guard starts.count > 100, let first = starts.first, let last = starts.last else { return 0 }
+            return Double(starts.count - 1) / (Double(last - first) / 44_100)
         }
         let l = audible(rig.left), r = audible(rig.right)
         audibleSeconds = Double(l.count) / 44_100

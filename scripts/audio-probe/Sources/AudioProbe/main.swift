@@ -52,18 +52,19 @@ func plays(_ label: String, _ input: StreamingAudioSource.Input, file: String, s
             if dry { outcome.ranDry(); rig.node.pause() } else { rig.node.play() }
         },
         onEnd: { outcome.end = $0 })
-    try? rig.render(seconds: 14) { outcome.end != nil }
+    try? rig.render(atMost: 15) { outcome.end != nil }
     source.stop()
     rig.stop()
     let heard = Measurement(rig)
     let ok = outcome.end == .finished && abs(heard.audibleSeconds - expected) < tolerance
-        && abs(heard.leftHz - 440) < 8 && abs(heard.rightHz - right) < 8
+        && abs(heard.leftHz - 440) < 2 && abs(heard.rightHz - right) < 2
     report(label, ok, "opened in \(String(format: "%.2f", opened)) s, \(heard.text), dry \(outcome.dry)x, \(outcome.end.map { "\($0)" } ?? "NO END")")
 }
 
-func refuses(_ label: String, _ input: StreamingAudioSource.Input, with expected: PlaybackFailure, within seconds: Double) async {
+func refuses(_ label: String, _ input: StreamingAudioSource.Input, with expected: PlaybackFailure, within seconds: Double,
+             hint: AudioFileTypeID = kAudioFileMP3Type) async {
     let began = Date()
-    let result = await StreamingAudioSource.open(input, duration: 3, fileTypeHint: kAudioFileMP3Type, outputFormat: Rig.format)
+    let result = await StreamingAudioSource.open(input, duration: 3, fileTypeHint: hint, outputFormat: Rig.format)
     let took = Date().timeIntervalSince(began)
     if case .failure(let failure) = result {
         report(label, failure == expected && took < seconds, "\(failure) after \(String(format: "%.2f", took)) s")
@@ -74,6 +75,7 @@ func refuses(_ label: String, _ input: StreamingAudioSource.Input, with expected
 }
 
 setvbuf(stdout, nil, _IONBF, 0)
+StreamingAudioSource.playedCallback = .dataRendered
 
 print("— while streaming")
 let streamable = ["mp3_cbr.mp3", "mp3_vbr.mp3", "flac16.flac", "flac24_96.flac", "flac_cover.flac", "alac_fast.m4a",
@@ -108,7 +110,13 @@ await refuses("file is gone (404)", remote("mp3_cbr.mp3", mode: "e404"), with: .
 await refuses("server error (500)", remote("mp3_cbr.mp3", mode: "e500"), with: .serverError(500), within: 1)
 await refuses("login page instead of audio", remote("mp3_cbr.mp3", mode: "html"), with: .serverUnreachable, within: 1)
 await refuses("nobody listening", .original(URL(string: "http://127.0.0.1:9/x")!, headers: [:]), with: .serverUnreachable, within: 12)
-await refuses("Ogg Vorbis (→ transcode)", remote("vorbis.ogg"), with: .unsupportedFormat, within: 2)
+// Newer systems may decode Ogg Vorbis; what must not happen is noise.
+if case .success(let source) = await StreamingAudioSource.open(remote("vorbis.ogg"), duration: 3, outputFormat: Rig.format) {
+    source.stop()
+    await plays("Ogg Vorbis (this system decodes it)", remote("vorbis.ogg"), file: "vorbis.ogg")
+} else {
+    await refuses("Ogg Vorbis (→ transcode)", remote("vorbis.ogg"), with: .unsupportedFormat, within: 2, hint: 0)
+}
 await refuses("ALAC with its index at the end (→ transcode)", remote("alac_moov_last.m4a"), with: .unsupportedFormat, within: 2)
 
 print(failures == 0 ? "\nall passed" : "\n\(failures) FAILED")

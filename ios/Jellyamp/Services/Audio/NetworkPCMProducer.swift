@@ -41,6 +41,15 @@ final class NetworkPCMProducer: NSObject, PCMProducer, @unchecked Sendable {
     /// without the type hint when the hint turns out to be wrong.
     private var headerBytes = Data()
     private var seekTime: TimeInterval?
+    /// Set after a seek in uncompressed audio: the bytes are the samples and
+    /// need no parser (which does not find its way back into WAV or AIFF).
+    /// Holds how many are left before whatever follows the audio in the file.
+    private var rawBytesLeft: Int64?
+    private var partialRawPacket = Data()
+    /// The end of what was parsed and the last packet found in it, to find
+    /// the FLAC frame the parser keeps to itself (`recoverLastFLACFrame`).
+    private var recentBytes = Data()
+    private var lastPacketBytes = Data()
 
     // Decoding
     private struct Packet {
@@ -65,6 +74,8 @@ final class NetworkPCMProducer: NSObject, PCMProducer, @unchecked Sendable {
     /// A transcode is one response that can only be slowed down, not split.
     private static let suspendLimit = 24 * 1024 * 1024
     private static let headerLimit = 16 * 1024 * 1024
+    /// More than two of the largest FLAC frames in practice.
+    private static let recentLimit = 256 * 1024
 
     /// - Parameters:
     ///   - isOriginalFile: the bytes are a file that can be read in ranges;
@@ -172,6 +183,7 @@ final class NetworkPCMProducer: NSObject, PCMProducer, @unchecked Sendable {
 
     private func consume(_ data: Data) {
         guard !data.isEmpty, failure == nil else { return }
+        if rawBytesLeft != nil { consumeRaw(data); return }
         if !isReady {
             headerBytes.append(data)
             guard headerBytes.count <= Self.headerLimit else { fail(.unsupportedFormat); return }
@@ -194,6 +206,10 @@ final class NetworkPCMProducer: NSObject, PCMProducer, @unchecked Sendable {
         }
         if isReady {
             headerBytes = Data()
+            if sourceFormat.mFormatID == kAudioFormatFLAC {
+                recentBytes.append(data)
+                if recentBytes.count > Self.recentLimit { recentBytes = Data(recentBytes.suffix(Self.recentLimit)) }
+            }
             if let time = seekTime {
                 seekTime = nil
                 continueReading(at: time)
@@ -215,8 +231,15 @@ final class NetworkPCMProducer: NSObject, PCMProducer, @unchecked Sendable {
         firstPacket = 0
         bufferedBytes = 0
         let dataOffset: Int64 = property(kAudioFileStreamProperty_DataOffset) ?? 0
+        recentBytes = Data()
+        lastPacketBytes = Data()
         var target: Int64?
-        if sourceFormat.mFramesPerPacket > 0 {
+        if sourceFormat.mFormatID == kAudioFormatLinearPCM, sourceFormat.mBytesPerPacket > 0 {
+            let byteOffset = Int64(time * sourceFormat.mSampleRate) * Int64(sourceFormat.mBytesPerPacket)
+            let size: UInt64 = property(kAudioFileStreamProperty_AudioDataByteCount) ?? 0
+            rawBytesLeft = size > 0 ? max(0, Int64(clamping: size) - byteOffset) : .max
+            target = dataOffset + byteOffset
+        } else if sourceFormat.mFramesPerPacket > 0 {
             var byteOffset: Int64 = 0
             var flags = AudioFileStreamSeekFlags()
             let packet = Int64(time * sourceFormat.mSampleRate / Double(sourceFormat.mFramesPerPacket))
@@ -235,6 +258,34 @@ final class NetworkPCMProducer: NSObject, PCMProducer, @unchecked Sendable {
         discontinuity = true
         plan.jump(to: target)
         request()
+    }
+
+    private func consumeRaw(_ data: Data) {
+        guard let left = rawBytesLeft else { return }
+        let audio = data.prefix(Int(clamping: min(left, Int64(data.count))))
+        rawBytesLeft = left - Int64(audio.count)
+        partialRawPacket.append(audio)
+        let packetSize = Int(sourceFormat.mBytesPerPacket)
+        let whole = partialRawPacket.count / packetSize * packetSize
+        guard whole > 0 else { return }
+        partialRawPacket.withUnsafeBytes { bytes in
+            guard let base = bytes.baseAddress else { return }
+            handlePackets(count: UInt32(whole / packetSize), byteCount: UInt32(whole), bytes: base, descriptions: nil)
+        }
+        partialRawPacket = Data(partialRawPacket.dropFirst(whole))
+    }
+
+    /// `AudioFileStream` recognises the end of a FLAC frame by the start of
+    /// the next one and never hands out the last frame of a file (0.09 s,
+    /// audible where an album runs from one track into the next). It is
+    /// whatever follows the last packet.
+    private func recoverLastFLACFrame() {
+        guard sourceFormat.mFormatID == kAudioFormatFLAC, !lastPacketBytes.isEmpty,
+              let last = recentBytes.range(of: lastPacketBytes, options: .backwards) else { return }
+        let frame = Data(recentBytes[last.upperBound...])
+        guard frame.count > 4, frame.starts(with: [0xFF]) else { return }
+        append(Packet(bytes: frame, description: AudioStreamPacketDescription(
+            mStartOffset: 0, mVariableFramesInPacket: 0, mDataByteSize: UInt32(frame.count)), packetCount: 1))
     }
 
     private func property<T: FixedWidthInteger>(_ id: AudioFileStreamPropertyID) -> T? {
@@ -317,6 +368,7 @@ final class NetworkPCMProducer: NSObject, PCMProducer, @unchecked Sendable {
                 append(Packet(bytes: Data(bytes: bytes + Int(description.mStartOffset), count: Int(description.mDataByteSize)),
                               description: description, packetCount: 1))
             }
+            if sourceFormat.mFormatID == kAudioFormatFLAC, let last = packets.last { lastPacketBytes = last.bytes }
         } else {
             // Constant packets (WAV, AIFF): hand them on in blocks.
             let packetSize = max(1, Int(sourceFormat.mBytesPerPacket))
@@ -458,6 +510,7 @@ extension NetworkPCMProducer: URLSessionDataDelegate {
         }
         switch plan.completed(withError: error != nil) {
         case .finished:
+            if !allBytesRead { recoverLastFLACFrame() }
             allBytesRead = true
             onProgress?()
         case .requestNext:
