@@ -203,6 +203,8 @@ class LiveTestCase: XCTestCase {
     func fetch(_ url: URL, headers: [String: String] = [:]) async throws -> Response {
         var request = URLRequest(url: url)
         request.timeoutInterval = 60
+        // On Linux a cached answer turns into a bare 304 now and then.
+        request.cachePolicy = .reloadIgnoringLocalCacheData
         for (name, value) in headers {
             request.setValue(value, forHTTPHeaderField: name)
         }

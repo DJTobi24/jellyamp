@@ -24,7 +24,7 @@ env_args=()
 count="$(grep -c 'scenario([0-9]' "$root/scripts/engine-sim/main.swift")"
 docker run --rm --network host "${env_args[@]}" \
     -e "SIM_COUNT=$count" -v "$root":/w:ro -v "$out":/s -w /s \
-    "${SWIFT_IMAGE:-mirror.gcr.io/library/swift:6.0}" bash -c '
+    "${SWIFT_IMAGE:-mirror.gcr.io/library/swift:6.4}" bash -c '
 set -uo pipefail
 swift build 2>&1 | tail -40 || exit 1
 sim="$(swift build --show-bin-path)/Sim"
