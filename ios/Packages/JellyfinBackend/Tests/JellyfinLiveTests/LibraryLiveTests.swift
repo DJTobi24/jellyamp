@@ -53,9 +53,20 @@ final class LibraryLiveTests: LiveTestCase {
         let byYearAscending = try await titles("ProductionYear", "Ascending")
         XCTAssertEqual(byYearAscending, byYear)
 
-        // "Recently added" = file creation order = generation order.
+        // "Recently added": newest first by the date the server has. For
+        // tracks that is the date of the file, i.e. the generation order. For
+        // albums it is so on 10.10 only; since 10.11 it is the moment the
+        // scan found the folder, in whatever order it did.
         let recentlyAdded = try await titles("DateCreated", "Descending")
-        XCTAssertEqual(recentlyAdded, Library.albums.map(\.title).reversed())
+        let albumDates = try await dateCreated(ofType: "MusicAlbum")
+        XCTAssertEqual(albumDates.count, byName.count)
+        XCTAssertEqual(recentlyAdded, byName.sorted { albumDates[$0]! > albumDates[$1]! })
+        let trackDates = try await dateCreated(ofType: "Audio")
+        let generated = Library.albums.flatMap(\.tracks)
+        XCTAssertEqual(trackDates.keys.sorted { trackDates[$0]! < trackDates[$1]! }, generated)
+        let newestTracks = try await LibraryBrowseAPI(session: session)
+            .tracksPage(sort: TrackSortOption.recentlyAdded.query(), filter: .none, startIndex: 0, limit: 100).items
+        XCTAssertEqual(newestTracks.titles, generated.reversed())
 
         // Two sort keys, comma-joined: by album artist, then by album name.
         let byArtist = try await library.albums(sortBy: "AlbumArtist,SortName", sortOrder: "Ascending", startIndex: 0, limit: 100)
@@ -323,13 +334,14 @@ final class LibraryLiveTests: LiveTestCase {
             XCTAssertEqual(album.artistID, context.artist(spec.artist).id, album.title)
             XCTAssertEqual(album.productionYear, spec.year, album.title)
             XCTAssertEqual(album.imageTag, context.album(album.title).imageTag, album.title)
-            // Regression: `/Items/Latest` needs `fields=` like `/Items` does …
             XCTAssertEqual(album.genres, [spec.genre], album.title)
-            // … and reports `ChildCount: 0` for every album no matter what.
-            XCTAssertTrue(album.trackCount == nil || album.trackCount == spec.tracks.count, "\(album.title): \(String(describing: album.trackCount))")
+            XCTAssertEqual(album.trackCount, spec.tracks.count, album.title)
         }
+        // Newest first, and the limit keeps the newest.
+        let dates = try await dateCreated(ofType: "MusicAlbum")
+        XCTAssertEqual(albums.titles, albums.titles.sorted { dates[$0]! > dates[$1]! })
         let three = try await library.recentlyAddedAlbums(limit: 3)
-        XCTAssertEqual(three.count, 3)
+        XCTAssertEqual(three.titles, Array(albums.titles.prefix(3)))
     }
 
     func testPlayedTrackShowsUpInRecentlyPlayedAndTopTracks() async throws {

@@ -213,7 +213,8 @@ public final class MusicLibraryAPI: MusicLibraryProviding, @unchecked Sendable {
         struct CreateResponse: Decodable { let Id: String }
         // As a JSON body (`CreatePlaylistDto`), not as query parameters: a
         // queue saved as a playlist easily has more IDs than fit in a URL.
-        var payload: [String: Any] = ["Name": name, "Ids": itemIDs, "MediaType": "Audio"]
+        // Each track once, see `addToPlaylist`.
+        var payload: [String: Any] = ["Name": name, "Ids": JellyfinClient.distinct(itemIDs), "MediaType": "Audio"]
         if let userID = session.userID {
             payload["UserId"] = userID
         }
@@ -223,11 +224,17 @@ public final class MusicLibraryAPI: MusicLibraryProviding, @unchecked Sendable {
         return response.Id
     }
 
-    /// Appends tracks to an existing playlist. Jellyfin 10.10 keeps a track
-    /// only once per playlist: IDs that are already in it are ignored.
+    /// Appends tracks to an existing playlist; those already in it are skipped.
+    ///
+    /// Up to 10.11 the server does that itself. Jellyfin 12 adds a second
+    /// copy, but still identifies entries by item ID: the copies cannot be
+    /// told apart, and removing one removes them all. So the rule of the
+    /// older servers is applied here, for every version.
     public func addToPlaylist(playlistID: String, itemIDs: [String]) async throws {
+        guard !itemIDs.isEmpty else { return }
+        let existing = Set(try await playlistEntries(playlistID).map(\.itemID))
         // This endpoint only takes the IDs in the query string.
-        for batch in JellyfinClient.batches(of: itemIDs) {
+        for batch in JellyfinClient.batches(of: JellyfinClient.distinct(itemIDs).filter { !existing.contains($0) }) {
             try await sendExpectingSuccess(client.request(
                 path: "Playlists/\(playlistID)/Items",
                 query: [URLQueryItem(name: "ids", value: batch.joined(separator: ","))] + client.userQuery,
@@ -249,7 +256,8 @@ public final class MusicLibraryAPI: MusicLibraryProviding, @unchecked Sendable {
     /// Moves a playlist entry so that it ends up at position `toIndex` (0-based,
     /// counted in the playlist as it is after the move; clamped to its end).
     ///
-    /// Jellyfin's move endpoint cannot be trusted with that on its own. On
+    /// Jellyfin's move endpoint cannot be trusted with that on its own. It is
+    /// right on 10.11 and 12 (but still 500 for an index far past the end); on
     /// 10.10 an entry moved down lands one slot too low, nothing can be moved
     /// to the top (it lands second), and an index past the end is a 500. So
     /// every move is read back and followed by corrective moves until the
@@ -402,15 +410,19 @@ public final class MusicLibraryAPI: MusicLibraryProviding, @unchecked Sendable {
     }
 
     public func recentlyAddedAlbums(limit: Int = 20) async throws -> [Album] {
-        let request = client.request(path: "Items/Latest", query: [
+        // Not `/Items/Latest`: Jellyfin 10.11 groups its answer by the album
+        // *of* each item, which an album does not have, and returns a single
+        // album for the whole library. It also leaves out albums that were
+        // played completely (the user's "hide watched content from latest
+        // media", on by default). The plain query is the same on 10.10–12.
+        let response = try await items(query: [
             URLQueryItem(name: "includeItemTypes", value: "MusicAlbum"),
+            URLQueryItem(name: "recursive", value: "true"),
+            URLQueryItem(name: "sortBy", value: "DateCreated,SortName"),
+            URLQueryItem(name: "sortOrder", value: "Descending"),
             URLQueryItem(name: "limit", value: String(limit)),
-            // Like `/Items`, it leaves genres out unless asked.
-            URLQueryItem(name: "fields", value: defaultFields),
-        ] + client.userQuery)
-        // /Items/Latest returns a bare array, not an ItemsResponse envelope.
-        let dtos: LossyArray<BaseItemDto> = try await client.decode(from: request)
-        return dtos.elements.map(DTOMapper.album(from:))
+        ])
+        return response.map(DTOMapper.album(from:))
     }
 
     public func recentlyPlayedTracks(limit: Int = 20) async throws -> [Track] {

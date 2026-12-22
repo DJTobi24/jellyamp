@@ -107,8 +107,9 @@ enum DTOMapper {
             artistID: dto.AlbumArtists?.first?.Id,
             productionYear: dto.ProductionYear,
             genres: dto.Genres ?? [],
-            // `/Items/Latest` reports `ChildCount: 0` for every album; an album
-            // without tracks does not exist, so 0 means "not told".
+            // Some endpoints (`/Items/Latest` before Jellyfin 12) report
+            // `ChildCount: 0` for every album; an album without tracks does
+            // not exist, so 0 means "not told".
             trackCount: dto.ChildCount.flatMap { $0 > 0 ? $0 : nil },
             duration: dto.RunTimeTicks.map { Double($0) / 10_000_000 },
             isFavorite: dto.UserData?.IsFavorite ?? false,

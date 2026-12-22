@@ -74,10 +74,10 @@ final class BatchEchoTransport: HTTPTransport, @unchecked Sendable {
     func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         let components = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)!
         let ids = (components.queryItems?.first { $0.name == "ids" }?.value ?? "").split(separator: ",").map(String.init)
-        lock.lock()
-        sizes.append(ids.count)
-        longest = max(longest, request.url!.query?.count ?? 0)
-        lock.unlock()
+        lock.withLock {
+            sizes.append(ids.count)
+            longest = max(longest, request.url!.query?.count ?? 0)
+        }
         let items = ids.reversed().filter { $0 != "missing" }.map { item($0) }
         let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
         return (Data(itemsJSON(items).utf8), response)

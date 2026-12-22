@@ -51,7 +51,13 @@ public struct JellyfinSession: Equatable, Sendable {
 
     public func request(path: String, query: [URLQueryItem] = [], method: String = "GET", body: Data? = nil) -> URLRequest {
         var components = URLComponents(url: serverURL.appendingPathComponent(path), resolvingAgainstBaseURL: false)!
-        if !query.isEmpty { components.queryItems = query }
+        if !query.isEmpty {
+            components.queryItems = query
+            // `URLComponents` leaves "+" alone because RFC 3986 allows it in a
+            // query, but Jellyfin (ASP.NET) decodes it as a space: searching
+            // for "AC+DC" would look for "AC DC".
+            components.percentEncodedQuery = components.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+        }
         var request = URLRequest(url: components.url!)
         request.httpMethod = method
         request.setValue(authorizationHeader, forHTTPHeaderField: "Authorization")

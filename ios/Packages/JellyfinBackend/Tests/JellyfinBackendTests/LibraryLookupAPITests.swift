@@ -117,20 +117,38 @@ final class LibraryLookupAPITests: XCTestCase {
     }
 
     func testProductionYearsAreSortedAndDistinct() async throws {
-        let transport = LookupScriptedTransport { _ in
-            (200, #"{"Genres":["Jazz"],"Tags":[],"OfficialRatings":[],"Years":[2003,1959,2003,1994]}"#)
+        let transport = LookupScriptedTransport { request in
+            switch (request.url!.lastPathComponent, queryValue("parentId", in: request)) {
+            case ("UserViews", _):
+                return (200, #"""
+                {"Items":[
+                  {"Id":"music","CollectionType":"music"},{"Id":"films","CollectionType":"movies"},
+                  {"Id":"mixed"},{"Id":"lists","CollectionType":"playlists"}
+                ]}
+                """#)
+            case (_, "music"):
+                return (200, #"{"Genres":["Jazz"],"Tags":[],"OfficialRatings":[],"Years":[2003,1959,2003,1994]}"#)
+            case (_, "mixed"):
+                return (200, #"{"Genres":[],"Years":[1994,1971]}"#)
+            default:
+                // Jellyfin 12 without a library to look in.
+                return (200, #"{"Genres":[],"Tags":[],"OfficialRatings":[],"Years":[]}"#)
+            }
         }
         let api = LibraryLookupAPI(session: lookupSession, transport: transport)
         let years = try await api.productionYears()
-        XCTAssertEqual(years, [1959, 1994, 2003])
-        let request = transport.requests[0]
+        XCTAssertEqual(years, [1959, 1971, 1994, 2003])
+        XCTAssertEqual(transport.requests.count, 3)
+        let request = transport.requests[1]
         XCTAssertTrue(request.url!.path.hasSuffix("/Items/Filters"))
         XCTAssertEqual(queryValue("includeItemTypes", in: request), "Audio")
         XCTAssertEqual(queryValue("userId", in: request), "user-1")
     }
 
     func testProductionYearsTolerateMissingKey() async throws {
-        let transport = LookupScriptedTransport { _ in (200, #"{"Genres":[]}"#) }
+        let transport = LookupScriptedTransport { request in
+            (200, request.url!.path.hasSuffix("UserViews") ? #"{"Items":[{"Id":"music","CollectionType":"music"}]}"# : #"{"Genres":[]}"#)
+        }
         let years = try await LibraryLookupAPI(session: lookupSession, transport: transport).productionYears()
         XCTAssertTrue(years.isEmpty)
     }
@@ -151,6 +169,17 @@ final class LibraryLookupAPITests: XCTestCase {
         XCTAssertEqual(queryValue("limit", in: request), "25")
         XCTAssertEqual(queryValue("includeItemTypes", in: request), "Audio")
         XCTAssertTrue(queryValue("fields", in: request)?.contains("MediaSources") ?? false)
+    }
+
+    /// Jellyfin reads a literal "+" in a query as a space.
+    func testPlusSignsAreEncoded() async throws {
+        let transport = LookupScriptedTransport { _ in (200, #"{"Items":[]}"#) }
+        _ = try await LibraryLookupAPI(session: lookupSession, transport: transport).randomTracks(genre: "R+B", limit: 1)
+        _ = try await LibraryBrowseAPI(session: lookupSession, transport: transport).tracksPage(
+            sort: TrackSortOption.title.query(), filter: BrowseFilter(searchTerm: "AC+DC"), startIndex: 0, limit: 1)
+        let queries = transport.requests.map { $0.url!.query! }
+        XCTAssertTrue(queries[0].contains("genres=R%2BB"), queries[0])
+        XCTAssertTrue(queries[1].contains("searchTerm=AC%2BDC"), queries[1])
     }
 
     func testRandomTracksWithoutFiltersOmitThem() async throws {
@@ -174,22 +203,11 @@ final class LibraryLookupAPITests: XCTestCase {
     }
 }
 
-/// Runs against a real Jellyfin server when `JELLYAMP_LIVE_JELLYFIN_URL`,
-/// `JELLYAMP_LIVE_JELLYFIN_TOKEN` and `JELLYAMP_LIVE_JELLYFIN_USER_ID` are
-/// set (see scripts/dev-jellyfin); skipped otherwise, so CI stays hermetic.
+/// Runs against a real Jellyfin server when `JELLYFIN_TEST_URL` is set (see
+/// scripts/dev-jellyfin); skipped otherwise.
 final class LibraryLookupAPILiveTests: XCTestCase {
-    private func liveSession() throws -> JellyfinSession {
-        let environment = ProcessInfo.processInfo.environment
-        guard let urlString = environment["JELLYAMP_LIVE_JELLYFIN_URL"], let url = URL(string: urlString),
-              let token = environment["JELLYAMP_LIVE_JELLYFIN_TOKEN"],
-              let userID = environment["JELLYAMP_LIVE_JELLYFIN_USER_ID"] else {
-            throw XCTSkip("live Jellyfin server not configured")
-        }
-        return JellyfinSession(serverURL: url, deviceID: "jellyamp-tests", accessToken: token, userID: userID)
-    }
-
     func testBatchedLookupsAgainstRealServer() async throws {
-        let session = try liveSession()
+        let session = try await optInLiveSession()
         let library = MusicLibraryAPI(session: session)
         let lookup = LibraryLookupAPI(session: session)
 
@@ -208,10 +226,9 @@ final class LibraryLookupAPILiveTests: XCTestCase {
         XCTAssertEqual(Set(resolvedArtists.map(\.name)), Set(someArtists.map(\.name)))
 
         let years = try await lookup.productionYears()
-        XCTAssertFalse(years.isEmpty)
         XCTAssertEqual(years, years.sorted())
 
-        let decade = Decade(containing: years[0])
+        let decade = Decade(containing: try XCTUnwrap(years.first, "the library's tracks have years"))
         let fromDecade = try await lookup.randomTracks(years: decade.yearRange, limit: 50)
         XCTAssertFalse(fromDecade.isEmpty)
         XCTAssertTrue(fromDecade.allSatisfy { $0.productionYear.map(decade.yearRange.contains) ?? false })

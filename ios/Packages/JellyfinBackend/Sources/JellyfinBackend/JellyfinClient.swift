@@ -4,8 +4,8 @@ import JellyampCore
 import FoundationNetworking
 #endif
 
-/// The plumbing every Jellyfin REST call shares: request building (query
-/// encoding, timeouts), status → `JellyfinError` mapping and tolerant
+/// The plumbing every Jellyfin REST call shares: request building
+/// (timeouts), status → `JellyfinError` mapping and tolerant
 /// decoding. `MusicLibraryAPI`, `InstantMixAPI` and `LyricsAPI` all go through
 /// it so a server quirk is handled once. Behaviour is pinned against a real
 /// server by `JellyfinLiveTests`; see `docs/JELLYFIN-API-NOTES.md`.
@@ -33,7 +33,6 @@ struct JellyfinClient: Sendable {
         timeout: TimeInterval = JellyfinClient.requestTimeout
     ) -> URLRequest {
         var request = session.request(path: path, query: query, method: method, body: body)
-        request.url = request.url.map(Self.encodingPlusSigns(in:))
         request.timeoutInterval = timeout
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         return request
@@ -44,18 +43,6 @@ struct JellyfinClient: Sendable {
     /// empty `userId=` would be a 400).
     var userQuery: [URLQueryItem] {
         session.userID.map { [URLQueryItem(name: "userId", value: $0)] } ?? []
-    }
-
-    /// `URLComponents` leaves "+" alone because RFC 3986 allows it in a query,
-    /// but Jellyfin (ASP.NET) decodes it as a space: searching for "AC+DC"
-    /// would look for "AC DC" and a playlist named "A+B" would be created as
-    /// "A B".
-    static func encodingPlusSigns(in url: URL) -> URL {
-        guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false),
-              let query = components.percentEncodedQuery, query.contains("+")
-        else { return url }
-        components.percentEncodedQuery = query.replacingOccurrences(of: "+", with: "%2B")
-        return components.url ?? url
     }
 
     // MARK: - Responses
@@ -112,6 +99,12 @@ struct JellyfinClient: Sendable {
         stride(from: 0, to: ids.count, by: size).map { Array(ids[$0..<min($0 + size, ids.count)]) }
     }
 
+    /// The IDs in order, each only once.
+    static func distinct(_ ids: [String]) -> [String] {
+        var seen = Set<String>()
+        return ids.filter { seen.insert($0).inserted }
+    }
+
     /// Jellyfin prints item IDs as 32 lowercase hex digits but accepts dashed
     /// and uppercase GUIDs; compare them the way the server does.
     static func sameID(_ lhs: String, _ rhs: String) -> Bool {
@@ -126,7 +119,7 @@ extension JellyfinError {
     ///
     /// - 401 → `.unauthorized`: the token is missing, expired or revoked
     ///   (Jellyfin answers 401 for every call then, including stream and
-    ///   image URLs that carry `api_key`). Session-expiry handling hooks here.
+    ///   image URLs that carry `ApiKey`). Session-expiry handling hooks here.
     /// - 404 → `.notFound`: the item (or route) does not exist.
     /// - anything else → `.serverError(status:)`, e.g. 403 when the user's
     ///   policy forbids the action (deleting items), 400 for a malformed ID,

@@ -17,9 +17,7 @@ private final class CountingTransport: HTTPTransport, @unchecked Sendable {
     }
 
     func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
-        lock.lock()
-        count += 1
-        lock.unlock()
+        lock.withLock { count += 1 }
         let body = #"{"Items":[{"Id":"a1","Name":"One","Type":"MusicAlbum"},{"Id":"a2","Name":"Two","Type":"MusicAlbum"}],"TotalRecordCount":500}"#
         let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
         return (Data(body.utf8), response)

@@ -5,7 +5,7 @@ import JellyampCore
 import FoundationNetworking
 #endif
 
-/// Regression tests for what running against a real Jellyfin 10.10 server
+/// Regression tests for what running against a real Jellyfin servers
 /// turned up (`JellyfinLiveTests`, docs/JELLYFIN-API-NOTES.md). They pin the
 /// request shapes and response handling so the fixes survive without a server.
 final class ServerBehaviourTests: XCTestCase {
@@ -17,7 +17,6 @@ final class ServerBehaviourTests: XCTestCase {
 
     func testListsAskForTheFieldsTheUIShows() async throws {
         let transport = ScriptedTransport()
-        transport.on("Items/Latest", json: "[\(item("a", "\"ChildCount\":0,\"Genres\":[\"Jazz\"]"))]")
         transport.on("Artists/AlbumArtists", json: itemsJSON([item("x", "\"Genres\":[\"Jazz\"]")]))
         transport.on("Items", json: itemsJSON([item("a", "\"ChildCount\":7")]))
         let library = api(transport)
@@ -28,16 +27,64 @@ final class ServerBehaviourTests: XCTestCase {
         XCTAssertEqual(artists.first?.genres, ["Jazz"])
         _ = try await library.favoriteArtists()
         _ = try await library.playlists()
-        let latest = try await library.recentlyAddedAlbums()
-        XCTAssertEqual(latest.first?.genres, ["Jazz"])
-        // `/Items/Latest` says 0 for every album: unknown, not empty.
-        XCTAssertNil(latest.first?.trackCount)
+        _ = try await library.recentlyAddedAlbums()
 
         for index in 0..<5 {
             let fields = transport.query(index)["fields"] ?? ""
             XCTAssertTrue(fields.contains("ChildCount"), "request \(index): \(fields)")
             XCTAssertTrue(fields.contains("Genres"), "request \(index): \(fields)")
             XCTAssertEqual(transport.query(index)["userId"], "user-1")
+        }
+    }
+
+    func testAChildCountOfZeroIsUnknownNotEmpty() async throws {
+        let transport = ScriptedTransport()
+        transport.on("Items", json: itemsJSON([item("a", "\"ChildCount\":0")]))
+        let albums = try await api(transport).albums()
+        XCTAssertEqual(albums.count, 1)
+        XCTAssertNil(albums.first?.trackCount)
+    }
+
+    func testRecentlyAddedDoesNotUseTheLatestEndpoint() async throws {
+        // `/Items/Latest` answers one album for the whole library on 10.11.
+        let transport = ScriptedTransport()
+        transport.on("Items", json: itemsJSON([item("a"), item("b")]))
+        let albums = try await api(transport).recentlyAddedAlbums(limit: 7)
+        XCTAssertEqual(albums.map(\.id), ["a", "b"])
+        XCTAssertEqual(transport.requests.first?.url?.path, "/Items")
+        let query = transport.query()
+        XCTAssertEqual(query["includeItemTypes"], "MusicAlbum")
+        XCTAssertEqual(query["recursive"], "true")
+        XCTAssertEqual(query["sortBy"], "DateCreated,SortName")
+        XCTAssertEqual(query["sortOrder"], "Descending")
+        XCTAssertEqual(query["limit"], "7")
+    }
+
+    // MARK: Authorization
+
+    /// Jellyfin 12 ignores the token in `api_key=` and in the `X-Emby-…`
+    /// headers: nothing this package builds may use them.
+    func testNoRequestUsesLegacyAuthorization() throws {
+        let transcode = StreamRequest.transcode(codec: "aac", container: "ts", maxBitrate: 128_000)
+        let urls = [
+            StreamURLBuilder.url(for: "t", request: .directPlay, session: scriptedSession),
+            StreamURLBuilder.url(for: "t", request: transcode, session: scriptedSession),
+            StreamURLBuilder.downloadURL(for: "t", session: scriptedSession),
+            StreamURLBuilder.progressiveURL(for: "t", request: .directPlay, session: scriptedSession),
+            StreamURLBuilder.progressiveURL(for: "t", request: transcode, startTime: 5, session: scriptedSession),
+        ]
+        for url in urls {
+            let items = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+            XCTAssertEqual(items.filter { $0.name == "ApiKey" }.map(\.value), ["token-abc-123"], url.absoluteString)
+            XCTAssertFalse(items.contains { $0.name.lowercased() == "api_key" }, url.absoluteString)
+        }
+
+        let request = JellyfinClient(session: scriptedSession, transport: ScriptedTransport()).request(path: "Items")
+        let authorization = try XCTUnwrap(request.value(forHTTPHeaderField: "Authorization"))
+        XCTAssertTrue(authorization.hasPrefix("MediaBrowser "), authorization)
+        XCTAssertTrue(authorization.contains("Token=\"token-abc-123\""), authorization)
+        for name in ["X-Emby-Token", "X-MediaBrowser-Token", "X-Emby-Authorization"] {
+            XCTAssertNil(request.value(forHTTPHeaderField: name), name)
         }
     }
 
@@ -142,6 +189,7 @@ final class ServerBehaviourTests: XCTestCase {
 
     func testPlaylistAddAndRemoveAreBatched() async throws {
         let transport = ScriptedTransport()
+        transport.on("Playlists", method: "GET", json: itemsJSON([]))
         transport.on("Playlists", status: 204)
         let library = api(transport)
         let ids = (0..<230).map { "id-\($0)" }
@@ -149,12 +197,29 @@ final class ServerBehaviourTests: XCTestCase {
         try await library.removeFromPlaylist(playlistID: "p", entryIDs: ids)
         try await library.addToPlaylist(playlistID: "p", itemIDs: [])
         try await library.removeFromPlaylist(playlistID: "p", entryIDs: [])
-        XCTAssertEqual(transport.requests.map(\.httpMethod), ["POST", "POST", "POST", "DELETE", "DELETE", "DELETE"])
-        let added = (0..<3).flatMap { transport.query($0)["ids"]!.split(separator: ",").map(String.init) }
+        XCTAssertEqual(transport.requests.map(\.httpMethod), ["GET", "POST", "POST", "POST", "DELETE", "DELETE", "DELETE"])
+        let added = (1..<4).flatMap { transport.query($0)["ids"]!.split(separator: ",").map(String.init) }
         XCTAssertEqual(added, ids)
-        let removed = (3..<6).flatMap { transport.query($0)["entryIds"]!.split(separator: ",").map(String.init) }
+        let removed = (4..<7).flatMap { transport.query($0)["entryIds"]!.split(separator: ",").map(String.init) }
         XCTAssertEqual(removed, ids)
         XCTAssertTrue(transport.requests.allSatisfy { ($0.url?.query?.count ?? 0) < 4_000 })
+    }
+
+    /// Jellyfin 12 would add second copies it cannot tell apart afterwards.
+    func testATrackIsOnlyOnceInAPlaylist() async throws {
+        let transport = ScriptedTransport()
+        transport.on("Playlists/p", method: "GET", json: itemsJSON([item("a"), item("b")]))
+        transport.on("Playlists/p", status: 204)
+        transport.on("Playlists", json: "{\"Id\":\"new\"}")
+        let library = api(transport)
+        try await library.addToPlaylist(playlistID: "p", itemIDs: ["b", "c", "a", "d", "c"])
+        XCTAssertEqual(transport.requests.map(\.httpMethod), ["GET", "POST"])
+        XCTAssertEqual(transport.query(1)["ids"], "c,d")
+        try await library.addToPlaylist(playlistID: "p", itemIDs: ["a", "b"])
+        XCTAssertEqual(transport.requests.map(\.httpMethod), ["GET", "POST", "GET"], "nothing left to add")
+
+        _ = try await library.createPlaylist(name: "n", itemIDs: ["x", "y", "x"])
+        XCTAssertEqual(transport.jsonBody(3)["Ids"] as? [String], ["x", "y"])
     }
 
     // MARK: Playlist reordering

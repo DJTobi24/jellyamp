@@ -205,21 +205,16 @@ final class LibraryProviderBrowserTests: XCTestCase {
     }
 }
 
-/// Runs against a real Jellyfin when `JELLYFIN_LIVE_URL`, `JELLYFIN_API_KEY`
-/// and `JELLYFIN_USER_ID` are set (the dev server from `scripts/dev-jellyfin`
-/// with its synthetic 34-track library); skipped otherwise.
+/// Runs against a real Jellyfin when `JELLYFIN_TEST_URL` is set (the dev
+/// server from `scripts/dev-jellyfin` with its synthetic 34-track library);
+/// skipped otherwise.
 final class LibraryBrowseLiveTests: XCTestCase {
-    private func liveAPI() throws -> LibraryBrowseAPI {
-        let environment = ProcessInfo.processInfo.environment
-        guard let urlString = environment["JELLYFIN_LIVE_URL"], let url = URL(string: urlString),
-              let key = environment["JELLYFIN_API_KEY"], let user = environment["JELLYFIN_USER_ID"] else {
-            throw XCTSkip("no live Jellyfin configured")
-        }
-        return LibraryBrowseAPI(session: JellyfinSession(serverURL: url, deviceID: "live-test", accessToken: key, userID: user))
+    private func liveAPI() async throws -> LibraryBrowseAPI {
+        LibraryBrowseAPI(session: try await optInLiveSession())
     }
 
     func testPagingThroughAllSongsYieldsEachSongOnce() async throws {
-        let api = try liveAPI()
+        let api = try await liveAPI()
         var state = PagedListState<Track>(pageSize: 10)
         var request: PageRequest? = state.beginReload()
         var pages = 0
@@ -237,7 +232,7 @@ final class LibraryBrowseLiveTests: XCTestCase {
     }
 
     func testAlphabetOffsets() async throws {
-        let api = try liveAPI()
+        let api = try await liveAPI()
         let songs = try await api.tracksPage(sort: TrackSortOption.title.query(), filter: .none, startIndex: 0, limit: 100).items
         let songOffset = try await api.alphabetOffset(of: "S", kind: .tracks, filter: .none)
         XCTAssertEqual(songs[songOffset].title, "Sampler Intro")
@@ -252,7 +247,7 @@ final class LibraryBrowseLiveTests: XCTestCase {
     }
 
     func testSortOrders() async throws {
-        let api = try liveAPI()
+        let api = try await liveAPI()
         let byYear = try await api.albumsPage(sort: AlbumSortOption.year.query(), filter: .none, startIndex: 0, limit: 3)
         XCTAssertEqual(byYear.items.map(\.title), ["Jellyamp Sampler", "Afterimage", "Voltage"])
         XCTAssertEqual(byYear.totalCount, 10)
@@ -262,7 +257,7 @@ final class LibraryBrowseLiveTests: XCTestCase {
     }
 
     func testCompilationAndAppearsOn() async throws {
-        let api = try liveAPI()
+        let api = try await liveAPI()
         let artists = try await api.artistsPage(sort: ArtistSortOption.name.query(), filter: BrowseFilter(searchTerm: "neon"), startIndex: 0, limit: 5)
         let neon = try XCTUnwrap(artists.items.first { $0.name == "Neon Circuit" })
         let appearsOn = try await api.appearsOn(artistID: neon.id)
@@ -277,7 +272,7 @@ final class LibraryBrowseLiveTests: XCTestCase {
     }
 
     func testGenreContentsAndSearch() async throws {
-        let api = try liveAPI()
+        let api = try await liveAPI()
         let genres = try await api.genresPage(startIndex: 0, limit: 50)
         XCTAssertEqual(genres.totalCount, 5)
         let ambient = try XCTUnwrap(genres.items.first { $0.name == "Ambient" })
@@ -297,17 +292,10 @@ final class LibraryBrowseLiveTests: XCTestCase {
     /// Replays the app's reorder flow (send the natural Move, compare with
     /// the server, send `legacyMoveOperations` if the order differs) for
     /// every from/to pair of a five-track playlist. Needs a user login
-    /// (`JELLYFIN_USER` / `JELLYFIN_PASSWORD`): the Move endpoint rejects API
+    /// (not an API key): the Move endpoint rejects API
     /// keys. Creates one playlist and deletes it again.
     func testPlaylistReorderConvergesOnRealServer() async throws {
-        let environment = ProcessInfo.processInfo.environment
-        guard let urlString = environment["JELLYFIN_LIVE_URL"], let url = URL(string: urlString),
-              let user = environment["JELLYFIN_USER"], let password = environment["JELLYFIN_PASSWORD"] else {
-            throw XCTSkip("no live Jellyfin login configured")
-        }
-        let session = try await JellyfinAuthenticator().authenticateByName(
-            session: JellyfinSession(serverURL: url, deviceID: "live-test-reorder"), username: user, password: password
-        )
+        let session = try await optInLiveSession()
         let library = MusicLibraryAPI(session: session)
         let browser = LibraryBrowseAPI(session: session)
         let songs = try await browser.tracksPage(sort: TrackSortOption.title.query(), filter: .none, startIndex: 0, limit: 5).items

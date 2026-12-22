@@ -30,7 +30,7 @@ final class ProgressiveStreamURLTests: XCTestCase {
         let items = query(of: url)
         XCTAssertEqual(items["audioCodec"], "mp3")
         XCTAssertEqual(items["audioBitRate"], "192000")
-        XCTAssertEqual(items["api_key"], "token-abc-123")
+        XCTAssertEqual(items["ApiKey"], "token-abc-123")
         XCTAssertEqual(items["playSessionId"], "ps")
         XCTAssertEqual(items["deviceId"], "device-1")
         XCTAssertNil(items["startTimeTicks"])
@@ -69,6 +69,22 @@ final class PlaybackReportingRequestTests: XCTestCase {
     }
 }
 
+/// Signs in to the server in `JELLYFIN_TEST_URL`, for the opt-in tests of this
+/// target; skips the test when the variable is not set.
+func optInLiveSession() async throws -> JellyfinSession {
+    let environment = ProcessInfo.processInfo.environment
+    guard let raw = environment["JELLYFIN_TEST_URL"], let url = URL(string: raw) else {
+        throw XCTSkip("JELLYFIN_TEST_URL not set — skipping live Jellyfin test")
+    }
+    // A device of its own, so the test never touches another client's session.
+    let fresh = JellyfinSession(serverURL: url, deviceID: "jellyamp-integration-\(UUID().uuidString)", deviceName: "Integration Test")
+    return try await JellyfinAuthenticator().authenticateByName(
+        session: fresh,
+        username: environment["JELLYFIN_TEST_USER"] ?? "demo",
+        password: environment["JELLYFIN_TEST_PASSWORD"] ?? "demo"
+    )
+}
+
 /// Runs against a real Jellyfin server. Opt-in:
 ///
 ///     JELLYFIN_TEST_URL=http://localhost:8096 swift test --filter PlaybackIntegrationTests
@@ -101,20 +117,6 @@ final class PlaybackIntegrationTests: XCTestCase {
 
     private let transport = URLSessionTransport()
 
-    private func liveSession() async throws -> JellyfinSession {
-        let environment = ProcessInfo.processInfo.environment
-        guard let raw = environment["JELLYFIN_TEST_URL"], let url = URL(string: raw) else {
-            throw XCTSkip("JELLYFIN_TEST_URL not set — skipping live Jellyfin test")
-        }
-        // A device of its own, so the test never touches another client's session.
-        let fresh = JellyfinSession(serverURL: url, deviceID: "jellyamp-integration-\(UUID().uuidString)", deviceName: "Integration Test")
-        return try await JellyfinAuthenticator().authenticateByName(
-            session: fresh,
-            username: environment["JELLYFIN_TEST_USER"] ?? "demo",
-            password: environment["JELLYFIN_TEST_PASSWORD"] ?? "demo"
-        )
-    }
-
     private func userData(of itemID: String, session: JellyfinSession) async throws -> ItemDetail.UserDataDto {
         let request = session.request(path: "Users/\(session.userID ?? "")/Items/\(itemID)")
         let (data, response) = try await transport.send(request)
@@ -136,7 +138,7 @@ final class PlaybackIntegrationTests: XCTestCase {
     /// The exact sequence the engine produces for: play, progress tick, seek,
     /// pause, resume, natural end into the next track, stop.
     func testReportSequenceUpdatesPlayCountSessionAndRecentlyPlayed() async throws {
-        let session = try await liveSession()
+        let session = try await optInLiveSession()
         let library = MusicLibraryAPI(session: session)
         let albums = try await library.albums(limit: 1)
         let tracks = try await library.tracks(inAlbum: try XCTUnwrap(albums.first).id)
@@ -199,7 +201,7 @@ final class PlaybackIntegrationTests: XCTestCase {
     /// The transcode URL the engine uses must be a progressive MP3 the stream
     /// parser can sync to, and `startTimeTicks` must shorten it.
     func testProgressiveTranscodeStreamsMP3AndSeeks() async throws {
-        let session = try await liveSession()
+        let session = try await optInLiveSession()
         let library = MusicLibraryAPI(session: session)
         let albums = try await library.albums(limit: 1)
         let albumTracks = try await library.tracks(inAlbum: try XCTUnwrap(albums.first).id)

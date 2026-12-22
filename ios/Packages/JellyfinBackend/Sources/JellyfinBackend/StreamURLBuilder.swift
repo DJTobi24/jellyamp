@@ -5,6 +5,12 @@ import JellyampCore
 /// the approach Finamp uses (it drives the same `AVPlayer` under the hood):
 /// direct play streams the raw original file, transcoding goes over HLS. Pure
 /// function of session + request → URL, fully unit-tested.
+///
+/// The token travels as `ApiKey=`, because AVPlayer and background transfers
+/// fetch these URLs without our headers. Never use the older spelling
+/// `api_key=`: it is "legacy authorization", which Jellyfin 12 switches off,
+/// also on upgraded servers — every stream then answers 401 with an empty
+/// body. `ApiKey` works on all supported versions.
 public enum StreamURLBuilder {
     public static func url(for trackID: String, request: StreamRequest, session: JellyfinSession) -> URL {
         switch request {
@@ -13,6 +19,10 @@ public enum StreamURLBuilder {
         case .transcode(let codec, _, let maxBitrate):
             return hlsURL(for: trackID, codec: codec, maxBitrate: maxBitrate, session: session)
         }
+    }
+
+    private static func tokenItem(_ session: JellyfinSession) -> URLQueryItem {
+        URLQueryItem(name: "ApiKey", value: session.accessToken ?? "")
     }
 
     /// Raw original file (`/Items/{id}/File`): byte-range seekable and served
@@ -24,7 +34,7 @@ public enum StreamURLBuilder {
             url: session.serverURL.appendingPathComponent("Items/\(trackID)/File"),
             resolvingAgainstBaseURL: false
         )!
-        components.queryItems = [URLQueryItem(name: "api_key", value: session.accessToken ?? "")]
+        components.queryItems = [tokenItem(session)]
         return components.url!
     }
 
@@ -37,7 +47,7 @@ public enum StreamURLBuilder {
             resolvingAgainstBaseURL: false
         )!
         components.queryItems = [
-            URLQueryItem(name: "api_key", value: session.accessToken ?? ""),
+            tokenItem(session),
             URLQueryItem(name: "deviceId", value: session.deviceID),
             URLQueryItem(name: "playSessionId", value: UUID().uuidString),
             URLQueryItem(name: "audioCodec", value: codec),
@@ -51,7 +61,7 @@ public enum StreamURLBuilder {
 
     /// Original file for an offline download (`/Items/{id}/Download`).
     ///
-    /// Checked against Jellyfin 10.10.7: `/Items/{id}/Download`,
+    /// Checked against Jellyfin 10.10.7, 10.11.11 and 12.4: `/Items/{id}/Download`,
     /// `/Items/{id}/File` and `/Audio/{id}/stream?static=true` all return the
     /// byte-identical original with `Content-Length`, `Accept-Ranges: bytes`
     /// and `Last-Modified` (no `ETag`); `Range` gives 206 and a stale
@@ -59,7 +69,7 @@ public enum StreamURLBuilder {
     /// `/Download` is the one meant for this: it honours the per-user "allow
     /// media downloads" policy (403 when disabled) and names the file in
     /// `Content-Disposition`. It needs auth (401 without); the token goes in
-    /// `api_key` like the stream URLs, because a background transfer is
+    /// `ApiKey` like the stream URLs, because a background transfer is
     /// re-issued by the system and must not depend on request headers
     /// surviving redirects or reverse proxies. `HEAD` is not supported (405).
     public static func downloadURL(for trackID: String, session: JellyfinSession) -> URL {
@@ -67,7 +77,7 @@ public enum StreamURLBuilder {
             url: session.serverURL.appendingPathComponent("Items/\(trackID)/Download"),
             resolvingAgainstBaseURL: false
         )!
-        components.queryItems = [URLQueryItem(name: "api_key", value: session.accessToken ?? "")]
+        components.queryItems = [tokenItem(session)]
         return components.url!
     }
 
@@ -94,7 +104,7 @@ public enum StreamURLBuilder {
             resolvingAgainstBaseURL: false
         )!
         components.queryItems = [
-            URLQueryItem(name: "api_key", value: session.accessToken ?? ""),
+            tokenItem(session),
             URLQueryItem(name: "deviceId", value: session.deviceID),
             URLQueryItem(name: "playSessionId", value: playSessionID),
             URLQueryItem(name: "audioCodec", value: codec),

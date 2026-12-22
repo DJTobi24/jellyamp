@@ -246,23 +246,36 @@ final class UserDataLiveTests: LiveTestCase {
 
     func testPlaylistsBeyondTheURLLengthLimit() async throws {
         // 400 IDs (13 kB as a query string) to create, 400 more to add, and
-        // then all entries removed in one call. Jellyfin 10.10 keeps a track
-        // only once per playlist, so the library's 34 tracks are what stays.
+        // then all entries removed in one call. A track is in a playlist only
+        // once, so the library's 34 tracks are what stays.
         let all = context.allTracks.map(\.id)
         let many = (0..<400).map { all[$0 % all.count] }
         try await withPlaylist(name: uniqueName(" big"), itemIDs: many) { id in
             var tracks = try await self.entries(id)
-            XCTAssertEqual(Array(tracks.map(\.id).prefix(all.count)), all)
+            XCTAssertEqual(tracks.map(\.id), all)
             try await self.library.addToPlaylist(playlistID: id, itemIDs: many.reversed())
             tracks = try await self.entries(id)
-            XCTAssertGreaterThanOrEqual(tracks.count, all.count)
-            XCTAssertEqual(Set(tracks.map(\.id)), Set(all))
+            XCTAssertEqual(tracks.map(\.id), all)
 
             let entryIDs = tracks.compactMap(\.playlistEntryID)
             let padded = entryIDs + (0..<300).map { _ in Library.unknownID }
             try await self.library.removeFromPlaylist(playlistID: id, entryIDs: padded)
             tracks = try await self.entries(id)
             XCTAssertEqual(tracks, [])
+        }
+    }
+
+    /// Jellyfin 12 accepts a second copy of a track but gives it the same
+    /// entry ID, so the client never adds one, whatever the server would do.
+    func testAddingATrackAgainDoesNotDuplicateIt() async throws {
+        let ids = context.tracksByAlbum["Low Tide"]!.map(\.id)
+        try await withPlaylist(name: uniqueName(" twice"), itemIDs: [ids[0], ids[1], ids[0]]) { id in
+            var tracks = try await self.entries(id)
+            XCTAssertEqual(tracks.map(\.id), [ids[0], ids[1]])
+            try await self.library.addToPlaylist(playlistID: id, itemIDs: [ids[1], ids[2], ids[2], ids[0]])
+            tracks = try await self.entries(id)
+            XCTAssertEqual(tracks.map(\.id), [ids[0], ids[1], ids[2]])
+            XCTAssertEqual(Set(tracks.compactMap(\.playlistEntryID)).count, 3)
         }
     }
 

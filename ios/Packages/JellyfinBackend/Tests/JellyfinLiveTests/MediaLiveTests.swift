@@ -142,6 +142,131 @@ final class MediaLiveTests: LiveTestCase {
         }
     }
 
+    func testDownloadURLsServeTheOriginalFileForEveryCodec() async throws {
+        for (track, mime, magic, offset) in oneTrackPerCodec {
+            let url = StreamURLBuilder.downloadURL(for: track.id, session: session)
+            let download = try await fetch(url)
+            XCTAssertEqual(download.status, 200, track.title)
+            XCTAssertEqual(download.contentType, mime, track.title)
+            XCTAssertEqual(download.headers["content-length"], String(download.body.count), track.title)
+            XCTAssertTrue(download.headers["content-disposition"]?.hasPrefix("attachment") ?? false, track.title)
+            XCTAssertEqual(Array(download.body.dropFirst(offset).prefix(magic.count)), magic, "\(track.title) is not a \(mime) file")
+            let direct = try await fetch(StreamURLBuilder.url(for: track.id, request: .directPlay, session: session))
+            XCTAssertEqual(download.body, direct.body, track.title)
+
+            // A resumed download: the rest of the file, if it is still the same one …
+            let date = try XCTUnwrap(download.headers["last-modified"], track.title)
+            let half = download.body.count / 2
+            let resumed = try await fetch(url, headers: ["Range": "bytes=\(half)-", "If-Range": date])
+            XCTAssertEqual(resumed.status, 206, track.title)
+            XCTAssertEqual(resumed.body, download.body.suffix(from: half), track.title)
+            // … and the whole file again if it is not.
+            let changed = try await fetch(url, headers: ["Range": "bytes=\(half)-", "If-Range": "Mon, 01 Jan 2001 00:00:00 GMT"])
+            XCTAssertEqual(changed.status, 200, track.title)
+            XCTAssertEqual(changed.body.count, download.body.count, track.title)
+        }
+    }
+
+    /// The header of the first MPEG audio frame, behind an ID3v2 tag if there
+    /// is one.
+    private func firstMP3Frame(_ body: Data) throws -> (bitrate: Int, sampleRate: Int) {
+        let bytes = [UInt8](body.prefix(64 * 1024))
+        var start = 0
+        if bytes.starts(with: Array("ID3".utf8)), bytes.count > 10 {
+            start = 10 + bytes[6..<10].reduce(0) { $0 << 7 | Int($1 & 0x7F) }
+        }
+        let header = Array(bytes.dropFirst(start).prefix(4))
+        guard header.count == 4, header[0] == 0xFF, header[1] & 0xFE == 0xFA else {
+            XCTFail("no MPEG-1 layer III frame at \(start): \(header)")
+            return (0, 0)
+        }
+        let bitrates = [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0]
+        return (bitrates[Int(header[2] >> 4)] * 1000, [44_100, 48_000, 32_000, 0][Int(header[2] >> 2 & 3)])
+    }
+
+    /// What `AVAudioEngine` playback fetches when a track is not played
+    /// directly: `progressiveURL` for a transcode, with and without a start
+    /// time and with the `Range` headers a stream reader sends.
+    ///
+    /// Two things the server decides whatever the URL says: MP3 is capped at
+    /// 256 kb/s, and before Jellyfin 12 every requested sample rate above
+    /// 24 kHz becomes 48 kHz (12 honours the 44.1 kHz).
+    func testEngineTranscodeURLsServeMP3ForEveryCodec() async throws {
+        let request = StreamRequest.transcode(codec: "aac", container: "ts", maxBitrate: 320_000)
+        for (track, _, _, _) in oneTrackPerCodec {
+            let url = StreamURLBuilder.progressiveURL(for: track.id, request: request, session: session)
+            let seekURL = StreamURLBuilder.progressiveURL(for: track.id, request: request, startTime: 20, session: session)
+            try await withCleanup({
+                let whole = try await self.fetch(url)
+                XCTAssertEqual(whole.status, 200, track.title)
+                XCTAssertEqual(whole.contentType, "audio/mpeg", track.title)
+                XCTAssertEqual(whole.headers["accept-ranges"], "none", track.title)
+                let frame = try self.firstMP3Frame(whole.body)
+                XCTAssertEqual(frame.bitrate, 256_000, track.title)
+                XCTAssertTrue([44_100, 48_000].contains(frame.sampleRate), "\(track.title): \(frame.sampleRate) Hz")
+                // 30 s at 256 kb/s.
+                XCTAssertEqual(Double(whole.body.count), 960_000, accuracy: 20_000, track.title)
+
+                // `Range` is ignored: the stream from its start, as a 200. A
+                // reader that skips to a byte offset must not ask here. (Compared
+                // behind the first frame: its Xing header is only filled in
+                // when the encoder is done.)
+                let ranged = try await self.fetch(url, headers: ["Range": "bytes=1000-"])
+                XCTAssertEqual(ranged.status, 200, track.title)
+                XCTAssertNil(ranged.headers["content-range"], track.title)
+                XCTAssertEqual(ranged.body.dropFirst(4000).prefix(1000), whole.body.dropFirst(4000).prefix(1000), track.title)
+
+                let rest = try await self.fetch(seekURL, headers: ["Range": "bytes=0-"])
+                XCTAssertEqual(rest.status, 200, track.title)
+                XCTAssertEqual(rest.contentType, "audio/mpeg", track.title)
+                let restFrame = try self.firstMP3Frame(rest.body)
+                XCTAssertEqual(restFrame.sampleRate, frame.sampleRate, track.title)
+                XCTAssertEqual(restFrame.bitrate, frame.bitrate, track.title)
+                XCTAssertEqual(Double(rest.body.count) / Double(whole.body.count), 1.0 / 3, accuracy: 0.05, track.title)
+            }, cleanup: {
+                await self.stopTranscode(of: url)
+                await self.stopTranscode(of: seekURL)
+            })
+        }
+    }
+
+    /// Why music did not play on Jellyfin 12: it ignores the token in
+    /// `api_key=` and in the `X-Emby-…` headers. Older servers still take it.
+    func testLegacyAuthorizationIsRefusedSinceJellyfin12() async throws {
+        let info = try await JellyfinServerDiscovery().discover(address: session.serverURL.absoluteString)
+        let version = try XCTUnwrap(JellyfinServerVersion(info.version), info.version)
+        let expected = version.major >= 12 ? 401 : 200
+        let track = context.track("Power On")
+        let token = try XCTUnwrap(session.accessToken)
+        let transcode = StreamRequest.transcode(codec: "aac", container: "ts", maxBitrate: 128_000)
+        for url in [
+            StreamURLBuilder.url(for: track.id, request: .directPlay, session: session),
+            StreamURLBuilder.downloadURL(for: track.id, session: session),
+            StreamURLBuilder.url(for: track.id, request: transcode, session: session),
+            // (`/Audio/{id}/stream.mp3` is missing here: it asks for no token
+            // at all, on any version.)
+        ] {
+            let current = try await fetch(url)
+            XCTAssertEqual(current.status, 200, url.path)
+            let legacyURL = try XCTUnwrap(URL(string: url.absoluteString.replacingOccurrences(of: "ApiKey=", with: "api_key=")))
+            let legacy = try await fetch(legacyURL)
+            XCTAssertEqual(legacy.status, expected, "\(url.path) on \(info.version)")
+            await stopTranscode(of: url)
+        }
+        let plain = session.serverURL.appendingPathComponent("Items/\(track.id)/File")
+        for (name, value) in [
+            ("X-Emby-Token", token),
+            ("X-MediaBrowser-Token", token),
+            ("X-Emby-Authorization", session.authorizationHeader),
+            ("Authorization", session.authorizationHeader.replacingOccurrences(of: "MediaBrowser ", with: "Emby ")),
+        ] {
+            let legacy = try await fetch(plain, headers: [name: value])
+            XCTAssertEqual(legacy.status, expected, "\(name) on \(info.version)")
+        }
+        let header = try await fetch(plain, headers: ["Authorization": session.authorizationHeader])
+        XCTAssertEqual(header.status, 200)
+    }
+
     func testStreamURLsNeedTheToken() async throws {
         let track = context.track("Power On")
         var signedOut = session

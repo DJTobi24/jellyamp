@@ -63,8 +63,10 @@ enum Library {
         albums.first { $0.title == title }!
     }
 
-    /// An ID no item has (well-formed, so the server answers 404 rather than 400).
-    static let unknownID = "00000000000000000000000000000001"
+    /// An ID no item has (well-formed, so the server answers 404 rather than
+    /// 400). Not `0…01`: 10.11 has a placeholder row with that ID in its
+    /// database, and every request for it is a 500.
+    static let unknownID = "0123456789abcdef0123456789abcdef"
 }
 
 // MARK: - Server access
@@ -223,6 +225,31 @@ class LiveTestCase: XCTestCase {
             headers[String(describing: name).lowercased()] = String(describing: value)
         }
         return Response(status: http.statusCode, headers: headers, body: data)
+    }
+
+    /// `DateCreated` of the library's items of one type, by name.
+    func dateCreated(ofType type: String) async throws -> [String: String] {
+        let response = try await raw("GET", "Items", query: [
+            URLQueryItem(name: "includeItemTypes", value: type),
+            URLQueryItem(name: "recursive", value: "true"),
+            URLQueryItem(name: "fields", value: "DateCreated"),
+            URLQueryItem(name: "userId", value: session.userID),
+        ])
+        struct Answer: Decodable {
+            struct Item: Decodable {
+                var Name: String
+                var DateCreated: String
+            }
+            var Items: [Item]
+        }
+        let items = try JSONDecoder().decode(Answer.self, from: response.body).Items
+        // "…:14.935137Z": drop the Z and pad the fraction, then the strings
+        // compare like the times do.
+        return Dictionary(uniqueKeysWithValues: items.map { item in
+            let parts = item.DateCreated.dropLast().split(separator: ".")
+            let fraction = parts.count > 1 ? String(parts[1]) : ""
+            return (item.Name, parts[0] + "." + fraction.padding(toLength: 7, withPad: "0", startingAt: 0))
+        })
     }
 
     /// `UserData` of an item as the server has it right now.

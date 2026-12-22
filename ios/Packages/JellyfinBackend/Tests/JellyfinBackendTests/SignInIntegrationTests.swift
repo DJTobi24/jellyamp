@@ -12,7 +12,7 @@ import FoundationNetworking
 ///       -e JELLYFIN_TEST_URL=http://localhost:8096 \
 ///       -e JELLYFIN_TEST_USER=demo -e JELLYFIN_TEST_PASSWORD=demo \
 ///       -v "$PWD":/w -w /w/ios/Packages/JellyfinBackend \
-///       mirror.gcr.io/library/swift:6.0 swift test --filter SignInIntegrationTests
+///       mirror.gcr.io/library/swift:6.4 swift test --filter SignInIntegrationTests
 ///
 /// They only create (and revoke) their own sessions; the library is untouched.
 final class SignInIntegrationTests: XCTestCase {

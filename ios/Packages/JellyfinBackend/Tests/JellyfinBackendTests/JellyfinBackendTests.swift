@@ -138,7 +138,7 @@ final class StreamURLBuilderTests: XCTestCase {
         let url = StreamURLBuilder.url(for: "track1", request: .directPlay, session: testSession)
         XCTAssertTrue(url.path.hasSuffix("/Items/track1/File"))
         let query = queryItems(of: url)
-        XCTAssertEqual(query["api_key"], "token-abc-123")
+        XCTAssertEqual(query["ApiKey"], "token-abc-123")
         XCTAssertNil(query["static"])
         XCTAssertNil(query["transcodingProtocol"])
     }
@@ -153,7 +153,7 @@ final class StreamURLBuilderTests: XCTestCase {
         let query = queryItems(of: url)
         XCTAssertEqual(query["audioCodec"], "aac")
         XCTAssertEqual(query["audioBitRate"], "320000")
-        XCTAssertEqual(query["api_key"], "token-abc-123")
+        XCTAssertEqual(query["ApiKey"], "token-abc-123")
         XCTAssertNotNil(query["playSessionId"])
     }
 
@@ -190,7 +190,7 @@ final class StreamURLBuilderTests: XCTestCase {
         let query = queryItems(of: url)
         XCTAssertEqual(query["audioCodec"], "aac")
         XCTAssertEqual(query["audioBitRate"], "128000")
-        XCTAssertEqual(query["api_key"], "token-abc-123")
+        XCTAssertEqual(query["ApiKey"], "token-abc-123")
         XCTAssertEqual(query["deviceId"], "device-1")
         XCTAssertEqual(query["startTimeTicks"], "125000000")
         XCTAssertNotNil(query["playSessionId"])

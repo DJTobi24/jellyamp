@@ -22,14 +22,14 @@ public final class InstantMixAPI: @unchecked Sendable {
     /// items.
     public func instantMix(seedID: String, limit: Int) async throws -> [String] {
         let items = try await client.items(path: "Items/\(seedID)/InstantMix", query: idQuery(limit: limit))
-        return Array(Self.distinct(items.map(\.Id)).prefix(limit))
+        return Array(JellyfinClient.distinct(items.map(\.Id)).prefix(limit))
     }
 
     /// `/Items/{id}/Similar` — items of the seed's kind (artists for an
     /// artist, albums for an album, tracks for a track), never the seed.
     public func similarItems(to itemID: String, limit: Int) async throws -> [String] {
         let items = try await client.items(path: "Items/\(itemID)/Similar", query: idQuery(limit: limit))
-        return Self.distinct(items.map(\.Id)).filter { !JellyfinClient.sameID($0, itemID) }
+        return JellyfinClient.distinct(items.map(\.Id)).filter { !JellyfinClient.sameID($0, itemID) }
     }
 
     /// Only IDs are read: skip the media sources, user data and image tags
@@ -41,11 +41,6 @@ public final class InstantMixAPI: @unchecked Sendable {
             URLQueryItem(name: "enableUserData", value: "false"),
             URLQueryItem(name: "enableImages", value: "false"),
         ]
-    }
-
-    static func distinct(_ ids: [String]) -> [String] {
-        var seen = Set<String>()
-        return ids.filter { seen.insert($0).inserted }
     }
 
     public func randomTracks(genre: String?, yearRange: ClosedRange<Int>?, limit: Int) async throws -> [String] {

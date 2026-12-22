@@ -15,7 +15,7 @@ private let session = JellyfinSession(
 final class DownloadURLTests: XCTestCase {
     func testDownloadURLUsesTheDownloadEndpointWithTokenInQuery() {
         let url = StreamURLBuilder.downloadURL(for: "track9", session: session)
-        XCTAssertEqual(url.absoluteString, "http://jellyfin.local:8096/base/Items/track9/Download?api_key=token-abc-123")
+        XCTAssertEqual(url.absoluteString, "http://jellyfin.local:8096/base/Items/track9/Download?ApiKey=token-abc-123")
     }
 
     func testOfflineArtworkURLIsTagless() {

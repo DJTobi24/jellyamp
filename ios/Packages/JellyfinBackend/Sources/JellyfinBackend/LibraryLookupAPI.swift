@@ -9,7 +9,7 @@ import FoundationNetworking
 /// requests as possible, the library's year range for decade stations, and
 /// random picks returned as full tracks for the Jellyfin-only stations.
 ///
-/// Verified against Jellyfin 10.10: `/Items?ids=` resolves `MusicAlbum`,
+/// Verified against Jellyfin 10.10 to 12.4: `/Items?ids=` resolves `MusicAlbum`,
 /// `MusicArtist` and `Audio` items alike and returns them in library order.
 public final class LibraryLookupAPI: @unchecked Sendable {
     /// IDs per request. 32-char IDs put ~2.7 kB into the query string at this
@@ -44,16 +44,34 @@ public final class LibraryLookupAPI: @unchecked Sendable {
     /// Distinct production years of the user's audio items, ascending. Uses
     /// the legacy filters endpoint, which is the only one that returns the
     /// year list without paging through the library.
+    ///
+    /// It is asked once per music library: without a `parentId`, Jellyfin 12
+    /// answers an empty list (it looks for items below the user's root
+    /// folder, and tracks are filed below their library only).
     public func productionYears() async throws -> [Int] {
         struct Filters: Decodable {
             var Years: [Int]?
         }
-        let request = session.request(path: "Items/Filters", query: [
-            URLQueryItem(name: "userId", value: session.userID ?? ""),
-            URLQueryItem(name: "includeItemTypes", value: "Audio"),
-        ])
-        let filters: Filters = try await execute(request)
-        return Array(Set(filters.Years ?? [])).sorted()
+        struct Views: Decodable {
+            struct View: Decodable {
+                var Id: String
+                /// Missing for a library of mixed content.
+                var CollectionType: String?
+            }
+            var Items: [View]
+        }
+        let user = URLQueryItem(name: "userId", value: session.userID ?? "")
+        let views: Views = try await execute(session.request(path: "UserViews", query: [user]))
+        var years = Set<Int>()
+        for view in views.Items where view.CollectionType.map({ ["music", "unknown"].contains($0) }) ?? true {
+            let filters: Filters = try await execute(session.request(path: "Items/Filters", query: [
+                user,
+                URLQueryItem(name: "parentId", value: view.Id),
+                URLQueryItem(name: "includeItemTypes", value: "Audio"),
+            ]))
+            years.formUnion(filters.Years ?? [])
+        }
+        return years.sorted()
     }
 
     /// Random tracks, optionally narrowed to a genre and/or a span of years —
