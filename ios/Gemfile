@@ -5,6 +5,7 @@ source "https://rubygems.org"
 #
 #     cd ios && bundle install && bundle exec fastlane lanes
 #
-# 2.241 is the floor: it knows the 2025 App Store age rating questions
-# (metadata/app_rating.json). Gemfile.lock pins the exact version.
-gem "fastlane", "~> 2.241"
+# 2.241 was the first that knows the 2025 App Store age rating questions
+# (metadata/app_rating.json); 2.243 needs Ruby 3.3 or newer. Gemfile.lock
+# pins the exact version.
+gem "fastlane", "~> 2.243"

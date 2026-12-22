@@ -13,15 +13,21 @@ on:
 
 jobs:
   test:
+    # The oldest Python the server supports, the one of the Essentia image and
+    # the one of the default image (server/Dockerfile).
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.12", "3.14", "3.15"]
     runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: server
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
-          python-version: "3.11"
+          python-version: ${{ matrix.python }}
       - name: Install ffmpeg (DSP analysis backend and its tests)
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
       - name: Install
@@ -39,14 +45,14 @@ jobs:
     # change; a fixture edited on the server side must be caught here.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Sonic API fixtures must match between server and iOS client
         run: bash scripts/sync-fixtures.sh --check
 
   docker:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Build image (slim, DSP backend)
         run: docker build -t jellyamp-server:ci server
       - name: Image refuses to start unconfigured, with a readable error

@@ -42,7 +42,7 @@ jobs:
     name: App Store metadata
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Check App Store metadata and release configuration
         run: python3 scripts/check-appstore-metadata.py
       - name: Check that every string has a German translation
@@ -51,13 +51,23 @@ jobs:
         run: ruby -c ios/fastlane/Fastfile && ruby -c ios/fastlane/Appfile
 
   build:
-    name: Build and test (simulator)
-    # macos-26 ships the iOS 26 SDK (Liquid Glass APIs); recent XcodeGen also
-    # emits the Xcode 16+ project format that older runners cannot open.
-    runs-on: macos-26
+    # macos-26 ships the iOS 26 SDK (Liquid Glass APIs), which releases are
+    # built with; recent XcodeGen also emits the Xcode 16+ project format that
+    # older runners cannot open. xcode-27 builds the same app with the iOS 27
+    # SDK, where UIKit and SwiftUI behave differently for apps linked to it:
+    # once it is green and the app was tried on a device, move
+    # release-testflight.yml and ios-ui-tests.yml there and drop macos-26.
+    name: Build and test (simulator)${{ matrix.suffix }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: macos-26, suffix: "" }
+          - { runner: xcode-27, suffix: ", Xcode 27" }
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install XcodeGen
         run: brew install xcodegen
       - name: Generate project
@@ -116,31 +126,37 @@ jobs:
           -derivedDataPath build/DerivedData
       - name: Upload raw xcodebuild logs
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
-          name: xcodebuild-logs-simulator
+          name: xcodebuild-logs-simulator-${{ matrix.runner }}
           path: ios/build/logs
           if-no-files-found: ignore
           retention-days: 14
       - name: Upload test result bundle
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
-          name: JellyampTests.xcresult
+          name: JellyampTests-${{ matrix.runner }}.xcresult
           path: ios/build/JellyampTests.xcresult
           if-no-files-found: ignore
           retention-days: 14
 
   archive:
-    name: Archive (Release, unsigned)
+    name: Archive (Release, unsigned)${{ matrix.suffix }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: macos-26, suffix: "" }
+          - { runner: xcode-27, suffix: ", Xcode 27" }
     # Proves on every push that the app archives for a real device in the
     # Release configuration (optimizer on, asset catalog and privacy manifest
     # compiled in) — the simulator Debug build above cannot show that.
     # Unsigned, so it needs no secrets and also runs for pull requests.
-    runs-on: macos-26
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install XcodeGen
         run: brew install xcodegen
       - name: Generate project
@@ -161,9 +177,9 @@ jobs:
         run: scripts/ci/verify-archive.sh ios/build/Jellyamp.xcarchive
       - name: Upload raw xcodebuild logs
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
-          name: xcodebuild-logs-archive
+          name: xcodebuild-logs-archive-${{ matrix.runner }}
           path: ios/build/logs
           if-no-files-found: ignore
           retention-days: 14

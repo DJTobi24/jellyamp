@@ -70,7 +70,7 @@ every push.
 
 - A Mac with Xcode 26 (the app uses the iOS 26 SDK; it still runs on iOS 16).
 - `brew install xcodegen`
-- Ruby 3.2 or newer with Bundler: `cd ios && bundle install`
+- Ruby 3.3 or newer with Bundler: `cd ios && bundle install`
 - An iPhone for testing. Audio in the background, the lock screen and AirPlay
   cannot be judged in the simulator.
 
