@@ -62,6 +62,7 @@ server/jellyamp_server/analysis/models/*.pb
 
 # Built by scripts/audio-probe/run.sh
 scripts/audio-probe/Sources/AudioProbe/StreamingAudioSource.swift
+scripts/audio-probe/Sources/AudioProbe/*PCMProducer.swift
 
 # Agent worktrees
 .claude/worktrees/

@@ -231,6 +231,9 @@ final class SimWorld: @unchecked Sendable {
     private var _failing: Set<String> = []
     private var _loadDelay: TimeInterval = 0
     private var _opened: [String] = []
+    private var _reasons: [String: PlaybackFailure] = [:]
+    private var _undecodable: Set<String> = []
+    private var _sources: [StreamingAudioSource] = []
     var failing: Set<String> {
         get { lock.lock(); defer { lock.unlock() }; return _failing }
         set { lock.lock(); _failing = newValue; lock.unlock() }
@@ -243,6 +246,21 @@ final class SimWorld: @unchecked Sendable {
     var opened: [String] {
         get { lock.lock(); defer { lock.unlock() }; return _opened }
         set { lock.lock(); _opened = newValue; lock.unlock() }
+    }
+    /// Why a failing track fails (default: unsupportedFormat).
+    var reasons: [String: PlaybackFailure] {
+        get { lock.lock(); defer { lock.unlock() }; return _reasons }
+        set { lock.lock(); _reasons = newValue; lock.unlock() }
+    }
+    /// Tracks whose original cannot be decoded, but whose transcode can.
+    var undecodable: Set<String> {
+        get { lock.lock(); defer { lock.unlock() }; return _undecodable }
+        set { lock.lock(); _undecodable = newValue; lock.unlock() }
+    }
+    /// Every source that was opened, latest last.
+    var sources: [StreamingAudioSource] {
+        get { lock.lock(); defer { lock.unlock() }; return _sources }
+        set { lock.lock(); _sources = newValue; lock.unlock() }
     }
     func noteOpened(_ entry: String) { lock.lock(); _opened.append(entry); lock.unlock() }
 }
@@ -260,36 +278,67 @@ final class StreamingAudioSource: @unchecked Sendable {
         self.startTime = startTime
     }
 
-    static func make(url: URL, startTime: TimeInterval, duration: TimeInterval,
-                     fileTypeHint: AudioFileTypeID = 0, outputFormat: AVAudioFormat,
-                     silenceGate: SilenceGate? = nil) async -> StreamingAudioSource? {
+    enum End: Equatable, Sendable { case finished, interrupted(PlaybackFailure) }
+    enum Input: Sendable {
+        case file(URL)
+        case original(URL, headers: [String: String])
+        case transcode(URL, headers: [String: String])
+    }
+
+    static func open(_ input: Input, startTime: TimeInterval = 0, duration: TimeInterval, fileTypeHint: AudioFileTypeID = 0,
+                     outputFormat: AVAudioFormat, silenceGate: SilenceGate? = nil) async -> Result<StreamingAudioSource, PlaybackFailure> {
+        let url: URL
+        var isOriginal = false
+        switch input {
+        case .file(let file): url = file
+        case .original(let remote, _): url = remote; isOriginal = true
+        case .transcode(let remote, _): url = remote
+        }
         // .../Items/<id>/File or .../Audio/<id>/stream.mp3
         let parts = url.pathComponents
         let trackID = parts.count >= 2 ? parts[parts.count - 2] : "?"
-        let delay = SimWorld.shared.loadDelay
+        let world = SimWorld.shared
+        let delay = world.loadDelay
         if delay > 0 { try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000)) }
-        if SimWorld.shared.failing.contains(trackID) { return nil }
+        if world.failing.contains(trackID) { return .failure(world.reasons[trackID] ?? .unsupportedFormat) }
+        if isOriginal, world.undecodable.contains(trackID) { return .failure(.unsupportedFormat) }
         var effectiveStart = startTime
         if let ticks = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "startTimeTicks" })?.value,
            let value = Double(ticks) {
             effectiveStart = value / 10_000_000
         }
-        SimWorld.shared.noteOpened("\\(trackID)@\\(Int(effectiveStart.rounded()))")
-        return StreamingAudioSource(duration: duration, startTime: effectiveStart)
+        world.noteOpened("\\(trackID)@\\(Int(effectiveStart.rounded()))")
+        let source = StreamingAudioSource(duration: duration, startTime: effectiveStart)
+        world.sources.append(source)
+        return .success(source)
     }
 
-    func beginScheduling(on node: AVAudioPlayerNode, onEnd: @escaping () -> Void) {
+    private var starvingCallback: ((Bool) -> Void)?
+    private var endCallback: ((End) -> Void)?
+
+    func beginScheduling(on node: AVAudioPlayerNode, onStarving: @escaping @Sendable (Bool) -> Void = { _ in },
+                         onEnd: @escaping @Sendable (End) -> Void) {
         DispatchQueue.main.async {
+            self.starvingCallback = onStarving
+            self.endCallback = onEnd
             let epoch = node.scheduleEpoch
             let remaining = max(0, self.duration - self.startTime)
             self.timer = Timer.scheduledTimer(withTimeInterval: 0.02, repeats: true) { [weak self, weak node] timer in
                 guard let self, let node, !self.stopped, node.scheduleEpoch == epoch else { timer.invalidate(); return }
                 if node.isPlaying, node.playedSeconds >= remaining {
                     timer.invalidate()
-                    onEnd()
+                    onEnd(.finished)
                 }
             }
         }
+    }
+
+    /// The network cannot keep up / has caught up.
+    func simulateStarving(_ isStarving: Bool) { starvingCallback?(isStarving) }
+    /// The rest of the track never arrives.
+    func simulateInterruption(_ failure: PlaybackFailure) {
+        timer?.invalidate()
+        endCallback?(.interrupted(failure))
     }
 
     func stop() {
@@ -302,13 +351,11 @@ final class StreamingAudioSource: @unchecked Sendable {
 final class TrackSchedulerNode {
     let player = AVAudioPlayerNode()
     let eq = AVAudioUnitEQ(numberOfBands: 10)
-    init(engine: AVAudioEngine) {}
     func attach(to engine: AVAudioEngine) { engine.attach(player); engine.attach(eq) }
     func apply(preset: EQPreset) {}
 }
 final class StreamingAssetCache {
-    init(session: JellyfinSession) {}
-    func localFile(for itemID: String, remoteURL: URL) async throws -> URL { throw JellyfinError.notFound }
+    func localFile(for track: Track, remoteURL: URL, headers: [String: String]) async throws -> URL { throw JellyfinError.notFound }
 }
 enum DownloadStore {
     static func localURL(for track: Track) -> URL? { nil }

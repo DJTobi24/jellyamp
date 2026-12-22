@@ -1,36 +1,35 @@
 import Foundation
-import JellyfinBackend
+import JellyampCore
 
-/// Progressive download-to-file cache feeding `AVAudioFile` (which needs real
-/// seekable files — see docs/AUDIO-ENGINE.md).
-///
-/// Phase-0 scaffold: full-file download with cache hits. Progressive
-/// schedule-while-downloading and ranged seeking land in Phase 1; promoting
-/// entries to permanent offline storage lands in Phase 2.
+/// Complete original files, for the rare track that can neither be decoded
+/// while it streams nor be transcoded by the server.
 final class StreamingAssetCache {
-    private let session: JellyfinSession
     private let directory: URL
 
-    init(session: JellyfinSession) {
-        self.session = session
+    init() {
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-        directory = caches.appendingPathComponent("audio", isDirectory: true)
+        // Versions before 1.1 stored whatever the server answered in
+        // "audio", error pages included; those files are never read again.
+        try? FileManager.default.removeItem(at: caches.appendingPathComponent("audio", isDirectory: true))
+        directory = caches.appendingPathComponent("originals", isDirectory: true)
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     }
 
-    func localFile(for itemID: String, remoteURL: URL) async throws -> URL {
-        let destination = directory.appendingPathComponent(itemID)
-        if FileManager.default.fileExists(atPath: destination.path) {
-            return destination
+    func localFile(for track: Track, remoteURL: URL, headers: [String: String]) async throws -> URL {
+        // The decoder picks its parser by the file name extension first.
+        let name = track.id + "." + (AudioContainer.canonical(track.container) ?? "audio")
+        let destination = directory.appendingPathComponent(name)
+        if FileManager.default.fileExists(atPath: destination.path) { return destination }
+        var request = URLRequest(url: remoteURL)
+        for (field, value) in headers { request.setValue(value, forHTTPHeaderField: field) }
+        let (temporary, response) = try await URLSession.shared.download(for: request)
+        guard let http = response as? HTTPURLResponse, http.statusCode == 200,
+              !StreamFetchPlan.isDocument(http.value(forHTTPHeaderField: "Content-Type") ?? "") else {
+            try? FileManager.default.removeItem(at: temporary)
+            throw URLError(.badServerResponse)
         }
-        let (temporary, _) = try await URLSession.shared.download(from: remoteURL)
         try? FileManager.default.removeItem(at: destination)
         try FileManager.default.moveItem(at: temporary, to: destination)
         return destination
-    }
-
-    func evictAll() {
-        try? FileManager.default.removeItem(at: directory)
-        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     }
 }

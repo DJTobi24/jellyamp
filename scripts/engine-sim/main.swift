@@ -38,6 +38,9 @@ var checks = 0
         SimWorld.shared.failing = []
         SimWorld.shared.loadDelay = 0
         SimWorld.shared.opened = []
+        SimWorld.shared.reasons = [:]
+        SimWorld.shared.undecodable = []
+        SimWorld.shared.sources = []
         player = AudioEnginePlayer(session: session, settings: settings, stateModel: model)
         engine = AVAudioEngine.last!
     }
@@ -473,6 +476,80 @@ func ownSession(_ session: JellyfinSession) async -> SessionInfo? {
             let ended = await ownSession(session)
             check(ended?.NowPlayingItem == nil, "server session closed by the final stop report")
         }
+    }
+
+    print("S19 signed out: stops on the chosen track with the reason, does not run through the queue")
+    do {
+        let rig = Rig(session: session)
+        let tracks = [A(5), B(5), C(5)]
+        SimWorld.shared.failing = Set(tracks.map(\.id))
+        SimWorld.shared.reasons = Dictionary(tracks.map { ($0.id, PlaybackFailure.unauthorized) }, uniquingKeysWith: { a, _ in a })
+        rig.player.load(queue: PlayQueue(tracks: tracks))
+        await wait(0.4)
+        check(rig.current == "A" && !rig.model.isPlaying && !rig.model.isLoading, "stays on A, not playing, not loading")
+        check(rig.model.errorMessage == PlaybackFailure.unauthorized.message, "says why")
+        SimWorld.shared.failing = []
+        rig.player.play()
+        await wait(0.4)
+        check(rig.current == "A" && rig.model.isPlaying && rig.model.errorMessage == nil, "play() tries again and clears the error")
+    }
+
+    print("S20 an original that cannot be decoded is transcoded, and from then on right away")
+    do {
+        let rig = Rig(session: session)
+        let odd = track("Odd", 6, slot: 0, codec: "flac")
+        SimWorld.shared.undecodable = [odd.id]
+        rig.player.load(queue: PlayQueue(tracks: [odd]))
+        await wait(0.4)
+        check(rig.current == "Odd" && rig.model.isPlaying, "plays all the same")
+        check(rig.model.quality?.delivery == .transcoded, "quality badge says transcoded")
+        rig.player.seek(to: 3)
+        await wait(0.4)
+        check(SimWorld.shared.opened.last == "\(odd.id)@3" && rig.time > 2.9, "seeks in the transcode by time (\(rig.time))")
+    }
+
+    print("S21 running dry shows loading, holds the clock and continues")
+    do {
+        let rig = Rig(session: session)
+        rig.player.load(queue: PlayQueue(tracks: [A(8)]))
+        await wait(0.8)
+        let source = SimWorld.shared.sources.last!
+        source.simulateStarving(true)
+        await wait(0.1)
+        let held = rig.time
+        check(rig.model.isLoading && rig.playingNodes == 0, "loading, node paused")
+        await wait(0.6)
+        check(abs(rig.time - held) < 0.05, "clock stands still while buffering (\(held) → \(rig.time))")
+        rig.player.pause()
+        rig.player.play()
+        check(rig.playingNodes == 0 && rig.model.isLoading, "play() while still dry does not start an empty node")
+        source.simulateStarving(false)
+        await wait(0.4)
+        check(rig.model.isPlaying && rig.time > held + 0.2, "continues where it was")
+        source.simulateStarving(true)
+        rig.player.pause()
+        source.simulateStarving(false)
+        await wait(0.2)
+        check(!rig.model.isPlaying && rig.playingNodes == 0, "paused by the user while dry stays paused")
+    }
+
+    print("S22 a stream that breaks off is resumed, not taken for the end of the track")
+    do {
+        let rig = Rig(session: session)
+        rig.player.load(queue: PlayQueue(tracks: [A(20), B(5)]))
+        await wait(0.5)
+        rig.player.seek(to: 6)
+        await wait(0.5)
+        SimWorld.shared.sources.last!.simulateInterruption(.serverUnreachable)
+        await wait(0.5)
+        check(rig.current == "A" && rig.model.isPlaying && rig.time > 6, "A goes on at its position (\(rig.time))")
+        SimWorld.shared.sources.last!.simulateInterruption(.serverUnreachable)
+        await wait(0.3)
+        check(rig.current == "A" && !rig.model.isPlaying && rig.model.errorMessage != nil, "breaking off again stops with the reason")
+        let stoppedAt = rig.time
+        rig.player.play()
+        await wait(0.5)
+        check(rig.current == "A" && rig.model.isPlaying && rig.time >= stoppedAt, "play() picks it up there (\(stoppedAt) → \(rig.time))")
     }
 
     print("\n\(checks - failures)/\(checks) checks passed")

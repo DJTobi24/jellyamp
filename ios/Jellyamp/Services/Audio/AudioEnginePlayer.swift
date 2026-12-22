@@ -27,9 +27,11 @@ final class AudioEnginePlayer: NSObject, PlayerEngine, ObservableObject, AudioSp
         /// of snapping back to `startOffset`.
         var lastPosition: TimeInterval = 0
         var generation = 0
+        /// The source has run dry; the node is paused until there is audio.
+        var isStarving = false
         var player: AVAudioPlayerNode { scheduler.player }
         init(engine: AVAudioEngine) {
-            scheduler = TrackSchedulerNode(engine: engine)
+            scheduler = TrackSchedulerNode()
             scheduler.attach(to: engine)
         }
     }
@@ -39,12 +41,19 @@ final class AudioEnginePlayer: NSObject, PlayerEngine, ObservableObject, AudioSp
     private struct StreamPlan {
         let track: Track
         let localURL: URL?
-        let request: StreamRequest
-        let quality: AudioQualityInfo
+        var request: StreamRequest
+        var quality: AudioQualityInfo
         let silenceGate: SilenceGate?
 
         /// Jellyfin's `PlayMethod` for playback reports.
         var playMethod: String { quality.delivery == .transcoded ? "Transcode" : "DirectPlay" }
+    }
+
+    /// A source that is ready to play, and how it is really delivered (the
+    /// server may have to convert a file that was planned for direct play).
+    private struct OpenedTrack {
+        let source: StreamingAudioSource
+        let plan: StreamPlan
     }
 
     private let engine = AVAudioEngine()
@@ -105,6 +114,13 @@ final class AudioEnginePlayer: NSObject, PlayerEngine, ObservableObject, AudioSp
     /// The active chain drained while a seek was loading.
     private var activeEndedWhilePending = false
     private var lastEngineRecovery: TimeInterval = 0
+    /// When a track was last restarted because its stream broke off.
+    private var lastStreamRecovery: TimeInterval = 0
+    /// Where a track that broke off for good can be picked up by `play()`.
+    private var resumePosition: TimeInterval = 0
+    /// Tracks whose original file this device cannot decode: asked for as a
+    /// transcode right away from then on.
+    private var needsTranscode: Set<String> = []
 
     private let transportPolicy = TransportPolicy()
     private var failurePolicy = TrackFailurePolicy()
@@ -142,7 +158,7 @@ final class AudioEnginePlayer: NSObject, PlayerEngine, ObservableObject, AudioSp
         self.session = session
         self.settings = settings
         self.reportSender = PlaybackReportSender(api: PlaybackReportingAPI(session: session, transport: reportTransport))
-        self.cache = StreamingAssetCache(session: session)
+        self.cache = StreamingAssetCache()
         self.stateModel = stateModel
         self.sleepTimer = SleepTimer(fadeOutDuration: settings.sleepTimerFadeOut)
         self.fadePlanner = SweetFadePlanner(fadeDuration: settings.crossfadeDuration)
@@ -201,8 +217,14 @@ final class AudioEnginePlayer: NSObject, PlayerEngine, ObservableObject, AudioSp
         }
         if active.source == nil {
             // Nothing is attached: after a failed load, or parked by the
-            // end-of-track sleep timer. Start the current track from the top.
-            startPlayback(of: track)
+            // end-of-track sleep timer. Start the current track, from where
+            // it broke off if it did.
+            if resumePosition > 0 {
+                publish(state: .loading(trackID: track.id), track: track)
+                restartCurrentTrack(at: resumePosition)
+            } else {
+                startPlayback(of: track)
+            }
             return
         }
         if !engine.isRunning {
@@ -217,9 +239,9 @@ final class AudioEnginePlayer: NSObject, PlayerEngine, ObservableObject, AudioSp
             // The fade ramp runs on wall-clock time; do not count the pause.
             crossfadeStart += monotonicNow - max(pausedAt, crossfadeStart)
         }
-        active.player.play()
-        if transition == .crossfading { idle.player.play() }
-        publish(state: .playing(trackID: track.id), track: track)
+        if !active.isStarving { active.player.play() }
+        if transition == .crossfading, idle.source != nil, !idle.isStarving { idle.player.play() }
+        publish(state: active.isStarving ? .loading(trackID: track.id) : .playing(trackID: track.id), track: track)
         startTicker()
         reportStateChange()
     }
@@ -430,6 +452,7 @@ final class AudioEnginePlayer: NSObject, PlayerEngine, ObservableObject, AudioSp
         cancelTransition()
         intendsToPlay = true
         failedIncomingTrackID = nil
+        resumePosition = 0
         // Where the last track that actually started had got to, for its
         // final report (skipping twice quickly must not report 0).
         let previousPosition = (startPending && pendingIsNewTrack) ? pendingPreviousPosition : currentTime
@@ -468,23 +491,31 @@ final class AudioEnginePlayer: NSObject, PlayerEngine, ObservableObject, AudioSp
         let plan = streamPlan(for: track)
         Task { [weak self] in
             guard let self else { return }
-            let source = await self.makeSource(plan: plan, startTime: time)
-            await self.finishStart(generation: generation, plan: plan, source: source, startOffset: time,
+            let result = await self.makeSource(plan: plan, startTime: time)
+            await self.finishStart(generation: generation, plan: plan, result: result, startOffset: time,
                                    isNewTrack: isNewTrack, previousPosition: previousPosition)
         }
     }
 
     @MainActor
-    private func finishStart(generation: Int, plan: StreamPlan, source: StreamingAudioSource?, startOffset: TimeInterval,
+    private func finishStart(generation: Int, plan planned: StreamPlan, result: Result<OpenedTrack, PlaybackFailure>, startOffset: TimeInterval,
                              isNewTrack: Bool, previousPosition: TimeInterval) {
-        guard startGeneration == generation else { source?.stop(); return }
+        guard startGeneration == generation else { (try? result.get())?.source.stop(); return }
         startPending = false
         pendingIsNewTrack = false
-        let track = plan.track
-        guard let source else {
-            if isNewTrack { handleLoadFailure(of: track) } else { handleSeekFailure(of: track) }
+        let track = planned.track
+        let source: StreamingAudioSource
+        let plan: StreamPlan
+        switch result {
+        case .failure(let failure):
+            if isNewTrack { handleLoadFailure(of: track, failure, at: startOffset) } else { handleSeekFailure(of: track, failure) }
             return
+        case .success(let opened):
+            source = opened.source
+            plan = opened.plan
         }
+        resumePosition = 0
+        if plan.request != planned.request { needsTranscode.insert(track.id) }
         failurePolicy.recordSuccess()
         activeEndedWhilePending = false
         // A seek while paused stays paused: the buffers are scheduled and the
@@ -509,14 +540,17 @@ final class AudioEnginePlayer: NSObject, PlayerEngine, ObservableObject, AudioSp
 
     /// A track could not be loaded at all. Stop what is left of the previous
     /// one and move on — one broken file must not stall the queue — unless
-    /// several fail in a row (server unreachable), then stay put.
-    private func handleLoadFailure(of track: Track) {
-        log.error("load failed: \"\(track.title, privacy: .public)\"")
+    /// several fail in a row, or the reason concerns every track (signed out,
+    /// server unreachable): then stay put and say why.
+    private func handleLoadFailure(of track: Track, _ failure: PlaybackFailure, at position: TimeInterval) {
+        log.error("load failed: \"\(track.title, privacy: .public)\": \(String(describing: failure), privacy: .public)")
         active.source?.stop()
         active.player.stop()
         active.source = nil
-        publish(state: .failed(trackID: track.id, message: String(localized: "Couldn't load track.")), track: track)
-        switch failurePolicy.recordFailure() {
+        active.isStarving = false
+        resumePosition = position
+        publish(state: .failed(trackID: track.id, message: failure.message), track: track)
+        switch failurePolicy.record(failure) {
         case .skipToNext:
             if let next = queue.skipToNext(), next.id != track.id {
                 startPlayback(of: next)
@@ -540,16 +574,16 @@ final class AudioEnginePlayer: NSObject, PlayerEngine, ObservableObject, AudioSp
         active.player.stop()
         active.source = nil
         intendsToPlay = false
-        publish(state: .failed(trackID: track.id, message: String(localized: "Couldn't load track.")), track: track)
+        publish(state: .failed(trackID: track.id, message: PlaybackFailure.audioOutputUnavailable.message), track: track)
     }
 
     /// The seek target could not be opened (e.g. a container the stream
     /// parser cannot enter mid-file). The previous decoder was never touched,
     /// so playback simply continues where it was.
-    private func handleSeekFailure(of track: Track) {
-        log.error("seek failed for \"\(track.title, privacy: .public)\" — continuing at the old position")
+    private func handleSeekFailure(of track: Track, _ failure: PlaybackFailure) {
+        log.error("seek failed for \"\(track.title, privacy: .public)\" (\(String(describing: failure), privacy: .public)) — continuing at the old position")
         guard active.source != nil else {
-            publish(state: .failed(trackID: track.id, message: String(localized: "Couldn't load track.")), track: track)
+            publish(state: .failed(trackID: track.id, message: failure.message), track: track)
             intendsToPlay = false
             return
         }
@@ -567,15 +601,14 @@ final class AudioEnginePlayer: NSObject, PlayerEngine, ObservableObject, AudioSp
         chain.source = source
         chain.startOffset = startOffset
         chain.lastPosition = startOffset
+        chain.isStarving = false
         let generation = chain.generation + 1
         chain.generation = generation
         chain.player.stop()
         if let eqPreset { chain.scheduler.apply(preset: eqPreset) }
         chain.scheduler.eq.globalGain = Float(activeBoostDB)
         startEngineIfNeeded()
-        source.beginScheduling(on: chain.player) { [weak self] in
-            DispatchQueue.main.async { self?.chainFinished(chain, generation: generation) }
-        }
+        beginScheduling(source, on: chain, generation: generation)
         applyEffectiveVolume()
         // Starting a node of an engine that is not running raises an
         // Objective-C exception (which Swift cannot catch); the caller
@@ -584,8 +617,37 @@ final class AudioEnginePlayer: NSObject, PlayerEngine, ObservableObject, AudioSp
         log.info("play node: engineRunning=\(self.engine.isRunning, privacy: .public) nodePlaying=\(chain.player.isPlaying, privacy: .public) vol=\(chain.player.volume, privacy: .public) mixerOut=\(self.engine.mainMixerNode.outputVolume, privacy: .public)")
     }
 
-    private func chainFinished(_ chain: Chain, generation: Int) {
+    private func beginScheduling(_ source: StreamingAudioSource, on chain: Chain, generation: Int) {
+        source.beginScheduling(
+            on: chain.player,
+            onStarving: { [weak self] isStarving in
+                DispatchQueue.main.async { self?.chainStarving(chain, generation: generation, isStarving) }
+            },
+            onEnd: { [weak self] end in
+                DispatchQueue.main.async { self?.chainFinished(chain, generation: generation, end) }
+            }
+        )
+    }
+
+    /// The download cannot keep up. A node without buffers keeps counting
+    /// time, so it is paused until there is audio again.
+    private func chainStarving(_ chain: Chain, generation: Int, _ isStarving: Bool) {
+        guard chain.generation == generation, chain.source != nil else { return }
+        if isStarving {
+            _ = currentSeconds(of: chain)   // remember the position before the node stops telling it
+            chain.player.pause()
+        }
+        chain.isStarving = isStarving
+        guard intendsToPlay else { return }
+        if !isStarving, engine.isRunning { chain.player.play() }
+        guard chain === active, !startPending, let track = queue.currentTrack else { return }
+        publish(state: isStarving ? .loading(trackID: track.id) : .playing(trackID: track.id), track: track)
+    }
+
+    private func chainFinished(_ chain: Chain, generation: Int, _ end: StreamingAudioSource.End) {
         guard chain.generation == generation, chain === active else { return }
+        if case .interrupted(let failure) = end, transition != .crossfading, !startPending,
+           recoverFromBrokenStream(failure) { return }
         if transition == .crossfading {
             // The incoming track takes over when it is ready (startIncoming).
             outgoingEndedDuringTransition = true
@@ -598,6 +660,30 @@ final class AudioEnginePlayer: NSObject, PlayerEngine, ObservableObject, AudioSp
             return
         }
         trackFinished()
+    }
+
+    /// The rest of the track did not arrive. That is not the end of the
+    /// track: ask for it again from here, once; if that fails too, stop here
+    /// and let `play()` continue from this position.
+    private func recoverFromBrokenStream(_ failure: PlaybackFailure) -> Bool {
+        guard let track = queue.currentTrack else { return false }
+        let position = currentTime
+        guard track.duration - position > 3 else { return false }
+        log.error("\"\(track.title, privacy: .public)\" broke off at \(position, privacy: .public) s: \(String(describing: failure), privacy: .public)")
+        if intendsToPlay, monotonicNow - lastStreamRecovery > 10 {
+            lastStreamRecovery = monotonicNow
+            publish(state: .loading(trackID: track.id), track: track)
+            restartCurrentTrack(at: position)
+            return true
+        }
+        active.source?.stop()
+        active.player.stop()
+        active.source = nil
+        active.isStarving = false
+        intendsToPlay = false
+        resumePosition = position
+        publish(state: .failed(trackID: track.id, message: failure.message), track: track)
+        return true
     }
 
     private func trackFinished() {
@@ -617,6 +703,7 @@ final class AudioEnginePlayer: NSObject, PlayerEngine, ObservableObject, AudioSp
         let finishedAt = currentTime
         guard let next = queue.advance() else { stop(); return }
         intendsToPlay = false
+        resumePosition = 0
         _ = bumpStartGeneration()
         active.source?.stop()
         active.player.stop()
@@ -690,19 +777,18 @@ final class AudioEnginePlayer: NSObject, PlayerEngine, ObservableObject, AudioSp
         let plan = streamPlan(for: next)
         Task { [weak self] in
             guard let self else { return }
-            let source = await self.makeSource(plan: plan, startTime: 0)
-            await self.startIncoming(generation: generation, fadeGeneration: fadeGeneration, plan: plan, source: source, overlap: overlap)
+            let opened = try? await self.makeSource(plan: plan, startTime: 0).get()
+            await self.startIncoming(generation: generation, fadeGeneration: fadeGeneration, next: plan.track, opened: opened, overlap: overlap)
         }
     }
 
     @MainActor
-    private func startIncoming(generation: Int, fadeGeneration: Int, plan: StreamPlan, source: StreamingAudioSource?, overlap: TimeInterval) {
+    private func startIncoming(generation: Int, fadeGeneration: Int, next: Track, opened: OpenedTrack?, overlap: TimeInterval) {
         guard transition == .crossfading, startGeneration == generation, crossfadeGeneration == fadeGeneration else {
-            source?.stop()
+            opened?.source.stop()
             return
         }
-        let next = plan.track
-        guard let source else {
+        guard let opened else {
             // Do not retry this track as a crossfade on every tick; the
             // regular start path picks it up when the outgoing track ends.
             failedIncomingTrackID = next.id
@@ -711,11 +797,13 @@ final class AudioEnginePlayer: NSObject, PlayerEngine, ObservableObject, AudioSp
             if outgoingEnded { trackFinished() }
             return
         }
+        let source = opened.source
         let chain = idle
         chain.source?.stop()
         chain.source = source
         chain.startOffset = 0
         chain.lastPosition = 0
+        chain.isStarving = false
         let generation = chain.generation + 1
         chain.generation = generation
         chain.player.stop()
@@ -723,12 +811,10 @@ final class AudioEnginePlayer: NSObject, PlayerEngine, ObservableObject, AudioSp
         if let eqPreset { chain.scheduler.apply(preset: eqPreset) }
         chain.scheduler.eq.globalGain = Float(incomingBoostDB)
         startEngineIfNeeded()
-        source.beginScheduling(on: chain.player) { [weak self] in
-            DispatchQueue.main.async { self?.chainFinished(chain, generation: generation) }
-        }
+        beginScheduling(source, on: chain, generation: generation)
         // Paused while the incoming track loaded: play() starts both nodes.
         if intendsToPlay, engine.isRunning { chain.player.play() }
-        incomingPlan = plan
+        incomingPlan = opened.plan
         crossfadeStart = monotonicNow
         log.info("crossfade → \"\(next.title, privacy: .public)\" over \(overlap, privacy: .public)s")
         if outgoingEndedDuringTransition {
@@ -772,7 +858,7 @@ final class AudioEnginePlayer: NSObject, PlayerEngine, ObservableObject, AudioSp
         }
         incomingPlan = nil
         setCurrentTime(currentSeconds(of: active))
-        publish(state: .playing(trackID: next.id), track: next)
+        publish(state: active.isStarving ? .loading(trackID: next.id) : .playing(trackID: next.id), track: next)
         publishQueue()
         report(reporter.trackStarted(id: next.id, at: 0, previousPosition: outgoingPosition))
         requestLoudness()
@@ -949,51 +1035,75 @@ final class AudioEnginePlayer: NSObject, PlayerEngine, ObservableObject, AudioSp
     private func streamPlan(for track: Track) -> StreamPlan {
         let localURL = DownloadStore.localURL(for: track)
         let network = NetworkPathObserver.shared.current
-        let request = settings.playbackProfile.profile.request(for: track, network: network)
-        let quality = AudioQualityInfo(track: track, request: request, isDownloaded: localURL != nil)
+        var request = settings.playbackProfile.profile.request(for: track, network: network)
+        if request == .directPlay, needsTranscode.contains(track.id) { request = Self.fallbackTranscode }
         return StreamPlan(
             track: track,
             localURL: localURL,
             request: request,
-            quality: quality,
+            quality: AudioQualityInfo(track: track, request: request, isDownloaded: localURL != nil),
             silenceGate: settings.silenceCompressionEnabled ? SilenceGate() : nil
         )
     }
 
-    /// Builds a streaming source for a track: a downloaded file plays
-    /// locally; otherwise progressive remote first, and for direct play, if
-    /// that can't start, a cached full download read locally.
-    private func makeSource(plan: StreamPlan, startTime: TimeInterval) async -> StreamingAudioSource? {
+    /// For original files that cannot be decoded here: the best the
+    /// progressive stream can carry.
+    private static let fallbackTranscode = StreamRequest.transcode(
+        codec: "mp3", container: "mp3", maxBitrate: StreamURLBuilder.maxProgressiveBitrate)
+
+    /// Opens a track the best way that works: the download; the original file
+    /// while it streams; the server's transcode when the original cannot be
+    /// decoded that way; and the complete original file as the last resort
+    /// (a server that may not transcode). A reason that no other way can cure
+    /// — signed out, file gone, server unreachable — is returned at once.
+    private func makeSource(plan: StreamPlan, startTime: TimeInterval) async -> Result<OpenedTrack, PlaybackFailure> {
         let track = plan.track
-        let duration = track.duration
-        let hint = Self.fileTypeHint(for: track.container)
-        let outputFormat = engineFormat
-        log.info("makeSource \"\(track.title, privacy: .public)\" container=\(track.container ?? "nil", privacy: .public) codec=\(track.codec ?? "nil", privacy: .public) start=\(startTime, privacy: .public)")
-        if let offline = plan.localURL,
-           let local = await StreamingAudioSource.make(url: offline, startTime: startTime, duration: duration, fileTypeHint: hint,
-                                                        outputFormat: outputFormat, silenceGate: plan.silenceGate) {
-            return local
-        }
-        switch plan.request {
-        case .directPlay:
-            let remote = StreamURLBuilder.url(for: track.id, request: .directPlay, session: session)
-            if let streamed = await StreamingAudioSource.make(url: remote, startTime: startTime, duration: duration, fileTypeHint: hint,
-                                                              outputFormat: outputFormat, silenceGate: plan.silenceGate) {
-                return streamed
+        log.info("open \"\(track.title, privacy: .public)\" container=\(track.container ?? "nil", privacy: .public) codec=\(track.codec ?? "nil", privacy: .public) start=\(startTime, privacy: .public)")
+        var remotePlan = plan
+        if let file = plan.localURL {
+            if case .success(let source) = await open(.file(file), plan, startTime: startTime) {
+                return .success(OpenedTrack(source: source, plan: plan))
             }
-            log.info("progressive read unavailable; falling back to cached download for \(track.title, privacy: .public)")
-            guard let cached = try? await cache.localFile(for: track.id, remoteURL: remote) else { return nil }
-            return await StreamingAudioSource.make(url: cached, startTime: startTime, duration: duration, fileTypeHint: hint,
-                                                   outputFormat: outputFormat, silenceGate: plan.silenceGate)
-        case .transcode:
-            // A progressive MP3 from the server (the stream parser cannot
-            // read the HLS playlist the AVPlayer URL points at). It is not
-            // byte-seekable: the server starts encoding at `startTime`, and
-            // the source reads that stream from its first byte.
-            let remote = StreamURLBuilder.progressiveURL(for: track.id, request: plan.request, startTime: startTime, session: session)
-            return await StreamingAudioSource.make(url: remote, startTime: 0, duration: duration, fileTypeHint: kAudioFileMP3Type,
-                                                   outputFormat: outputFormat, silenceGate: plan.silenceGate)
+            log.error("downloaded file is not playable, streaming instead")
+            remotePlan.quality = AudioQualityInfo(track: track, request: plan.request, isDownloaded: false)
         }
+
+        let headers = ["Authorization": session.authorizationHeader]
+        let original = StreamURLBuilder.url(for: track.id, request: .directPlay, session: session)
+        var failure = PlaybackFailure.unsupportedFormat
+        if remotePlan.request == .directPlay {
+            switch await open(.original(original, headers: headers), remotePlan, startTime: startTime) {
+            case .success(let source): return .success(OpenedTrack(source: source, plan: remotePlan))
+            case .failure(.unsupportedFormat): break
+            case .failure(let reason): return .failure(reason)
+            }
+            log.info("the original cannot be decoded while streaming, asking for a transcode")
+            remotePlan.request = Self.fallbackTranscode
+            remotePlan.quality = AudioQualityInfo(track: track, request: remotePlan.request, isDownloaded: false)
+        }
+
+        // Not byte-seekable: the server starts encoding at `startTime`.
+        let transcode = StreamURLBuilder.progressiveURL(for: track.id, request: remotePlan.request, startTime: startTime, session: session)
+        switch await open(.transcode(transcode, headers: headers), remotePlan, startTime: 0) {
+        case .success(let source): return .success(OpenedTrack(source: source, plan: remotePlan))
+        case .failure(let reason):
+            switch reason {
+            case .unsupportedFormat, .serverError: failure = reason
+            default: return .failure(reason)
+            }
+        }
+
+        guard let file = try? await cache.localFile(for: track, remoteURL: original, headers: headers) else { return .failure(failure) }
+        remotePlan.request = plan.request
+        remotePlan.quality = AudioQualityInfo(track: track, request: .directPlay, isDownloaded: false)
+        return await open(.file(file), remotePlan, startTime: startTime).map { OpenedTrack(source: $0, plan: remotePlan) }
+    }
+
+    private func open(_ input: StreamingAudioSource.Input, _ plan: StreamPlan, startTime: TimeInterval) async -> Result<StreamingAudioSource, PlaybackFailure> {
+        var hint = Self.fileTypeHint(for: plan.track.container)
+        if case .transcode = input { hint = kAudioFileMP3Type }
+        return await StreamingAudioSource.open(input, startTime: startTime, duration: plan.track.duration, fileTypeHint: hint,
+                                               outputFormat: engineFormat, silenceGate: plan.silenceGate)
     }
 
     private static func fileTypeHint(for container: String?) -> AudioFileTypeID {
