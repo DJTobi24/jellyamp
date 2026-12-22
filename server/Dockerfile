@@ -9,8 +9,19 @@
 # AGPL-3.0 dependency; see README "Analysis backends"):
 #
 #   docker build --build-arg WITH_ANALYSIS=1 -t jellyamp-server:full .
-FROM python:3.11-slim
+#
+# The two images are on different Python versions on purpose: Essentia only
+# publishes wheels for one Python at a time (3.14 as of 2.1b6.dev1438). Move
+# `runtime-1` up when https://pypi.org/project/essentia-tensorflow/#files
+# lists a newer cp3xx wheel.
+ARG WITH_ANALYSIS=0
 
+FROM python:3.15-slim AS runtime-0
+FROM python:3.14-slim AS runtime-1
+
+FROM runtime-${WITH_ANALYSIS}
+
+# Declared again: an ARG from before the first FROM is not visible in a stage.
 ARG WITH_ANALYSIS=0
 # Where the full image fetches the MusiCNN weights from at build time.
 ARG MUSICNN_MODEL_URL=https://essentia.upf.edu/models/feature-extractors/musicnn/msd-musicnn-1.pb

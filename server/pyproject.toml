@@ -2,38 +2,40 @@
 name = "jellyamp-server"
 version = "1.0.0"
 description = "Optional sonic-analysis companion server for Jellyamp: audio embeddings, similarity, Sonic Adventure, auto-mixes."
-requires-python = ">=3.11"
+requires-python = ">=3.12"
 dependencies = [
-    "fastapi>=0.110",
-    "uvicorn>=0.29",
-    "httpx>=0.27",
-    "pydantic>=2.6",
-    "pydantic-settings>=2.2",
-    "numpy>=1.26",
+    "fastapi>=0.168",
+    "uvicorn>=0.58",
+    "httpx>=0.29",
+    "pydantic>=2.14",
+    "pydantic-settings>=2.16",
+    "numpy>=2.5",
 ]
 
 [project.optional-dependencies]
 # The default analysis backend ("dsp") needs only the ffmpeg binary. This
 # extra adds the Essentia/MusiCNN backend: large, x86-64 Linux only, AGPL.
 analysis = [
-    "essentia-tensorflow>=2.1b6.dev1110",
+    "essentia-tensorflow>=2.1b6.dev1438",
 ]
 # Sonic Sage (LLM playlists); only used when ANTHROPIC_API_KEY is set.
 sage = [
-    "anthropic>=2.7",
+    "anthropic>=2.24",
 ]
 dev = [
-    "pytest>=8.0",
-    "pytest-asyncio>=0.23",
-    "ruff>=0.4",
-    "anthropic>=2.7",
+    # What starlette's TestClient runs on; with plain httpx it only warns.
+    "httpx2>=2.18",
+    "pytest>=9.2",
+    "pytest-asyncio>=1.5",
+    "ruff>=0.17",
+    "anthropic>=2.24",
 ]
 
 [project.scripts]
 jellyamp-server = "jellyamp_server.__main__:main"
 
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=84"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
@@ -41,7 +43,7 @@ include = ["jellyamp_server*"]
 
 [tool.ruff]
 line-length = 100
-target-version = "py311"
+target-version = "py312"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]
@@ -50,6 +52,8 @@ select = ["E", "F", "I", "UP", "B"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
+# A deprecation in a dependency should fail here, not in a later upgrade.
+filterwarnings = ["error"]
 markers = [
     "integration: end-to-end against a real Jellyfin (set JELLYFIN_URL and JELLYFIN_API_KEY)",
 ]

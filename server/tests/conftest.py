@@ -34,6 +34,22 @@ def make_track(
     )
 
 
+@pytest.fixture(autouse=True)
+def close_stores(monkeypatch):
+    """Closes every store a test opened (Python warns about leaked connections)."""
+    opened: list[EmbeddingStore] = []
+    original = EmbeddingStore.__init__
+
+    def recording(self, *args, **kwargs):
+        original(self, *args, **kwargs)
+        opened.append(self)
+
+    monkeypatch.setattr(EmbeddingStore, "__init__", recording)
+    yield
+    for one in opened:
+        one.close()
+
+
 @pytest.fixture
 def store() -> EmbeddingStore:
     return EmbeddingStore(":memory:")
