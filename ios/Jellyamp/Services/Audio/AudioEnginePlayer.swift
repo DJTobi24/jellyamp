@@ -549,7 +549,7 @@ final class AudioEnginePlayer: NSObject, PlayerEngine, ObservableObject, AudioSp
         active.source = nil
         active.isStarving = false
         resumePosition = position
-        publish(state: .failed(trackID: track.id, message: failure.message), track: track)
+        publish(failure, of: track)
         switch failurePolicy.record(failure) {
         case .skipToNext:
             if let next = queue.skipToNext(), next.id != track.id {
@@ -574,7 +574,7 @@ final class AudioEnginePlayer: NSObject, PlayerEngine, ObservableObject, AudioSp
         active.player.stop()
         active.source = nil
         intendsToPlay = false
-        publish(state: .failed(trackID: track.id, message: PlaybackFailure.audioOutputUnavailable.message), track: track)
+        publish(.audioOutputUnavailable, of: track)
     }
 
     /// The seek target could not be opened (e.g. a container the stream
@@ -583,7 +583,7 @@ final class AudioEnginePlayer: NSObject, PlayerEngine, ObservableObject, AudioSp
     private func handleSeekFailure(of track: Track, _ failure: PlaybackFailure) {
         log.error("seek failed for \"\(track.title, privacy: .public)\" (\(String(describing: failure), privacy: .public)) — continuing at the old position")
         guard active.source != nil else {
-            publish(state: .failed(trackID: track.id, message: failure.message), track: track)
+            publish(failure, of: track)
             intendsToPlay = false
             return
         }
@@ -682,7 +682,7 @@ final class AudioEnginePlayer: NSObject, PlayerEngine, ObservableObject, AudioSp
         active.isStarving = false
         intendsToPlay = false
         resumePosition = position
-        publish(state: .failed(trackID: track.id, message: failure.message), track: track)
+        publish(failure, of: track)
         return true
     }
 
@@ -1220,8 +1220,14 @@ final class AudioEnginePlayer: NSObject, PlayerEngine, ObservableObject, AudioSp
         if stateModel?.repeatMode != preferredRepeatMode { stateModel?.repeatMode = preferredRepeatMode }
     }
 
+    private func publish(_ failure: PlaybackFailure, of track: Track) {
+        publish(state: .failed(trackID: track.id, message: failure.message), track: track)
+        stateModel?.failure = failure
+    }
+
     private func publish(state newState: PlaybackState, track: Track?) {
         state = newState
+        if stateModel?.failure != nil { stateModel?.failure = nil }
         stateModel?.currentTrack = track
         if case .playing = newState { stateModel?.isPlaying = true } else { stateModel?.isPlaying = false }
         if case .loading = newState { stateModel?.isLoading = true } else { stateModel?.isLoading = false }

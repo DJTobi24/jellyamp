@@ -121,25 +121,20 @@ final class DemoAudioTests: XCTestCase {
     func testStreamingSourceOpensADemoStream() async throws {
         let track = try await demoTracks(count: 1)[0]
         XCTAssertEqual(track.container, "aac")
-        let url = StreamURLBuilder.url(for: track.id, request: .directPlay, session: session)
+        let input = StreamingAudioSource.Input.original(
+            StreamURLBuilder.url(for: track.id, request: .directPlay, session: session),
+            headers: ["Authorization": session.authorizationHeader]
+        )
         let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 2))
 
-        let source = await StreamingAudioSource.make(
-            url: url, startTime: 0, duration: track.duration,
-            fileTypeHint: kAudioFileAAC_ADTSType, outputFormat: format
-        )
-        let opened = try XCTUnwrap(source, "the streaming decoder did not recognise the demo stream")
-        XCTAssertEqual(opened.duration, track.duration)
-        opened.stop()
-
-        // A seek opens the stream in the middle (HTTP Range) and must
-        // re-synchronise on a frame boundary.
-        let seeked = await StreamingAudioSource.make(
-            url: url, startTime: track.duration / 2, duration: track.duration,
-            fileTypeHint: kAudioFileAAC_ADTSType, outputFormat: format
-        )
-        XCTAssertNotNil(seeked, "the streaming decoder did not re-synchronise after a seek")
-        seeked?.stop()
+        // The start, and the middle: a seek must re-synchronise on a frame.
+        for start in [0, track.duration / 2] {
+            let source = try await StreamingAudioSource.open(
+                input, startTime: start, duration: track.duration, fileTypeHint: kAudioFileAAC_ADTSType, outputFormat: format
+            ).get()
+            XCTAssertEqual(source.duration, track.duration)
+            source.stop()
+        }
     }
 
     // MARK: - Playback (needs an audio output)
