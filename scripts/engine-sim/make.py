@@ -202,9 +202,10 @@ public final class AVAudioEngine: NSObject {
     public func simulateInterruption() { halt() }
 }
 public final class AVAudioSession {
-    public struct Category { public static let playback = Category() }
+    public struct Category: Equatable { public static let playback = Category() }
     public struct Mode { public static let `default` = Mode() }
     public static func sharedInstance() -> AVAudioSession { AVAudioSession() }
+    public var category: Category { .playback }
     public func setActive(_ active: Bool) throws {}
     public func setCategory(_ category: Category, mode: Mode) throws {}
     public static let mediaServicesWereResetNotification = Notification.Name("reset")
@@ -359,6 +360,7 @@ final class StreamingAssetCache {
 }
 enum DownloadStore {
     static func localURL(for track: Track) -> URL? { nil }
+    static func reportDamaged(trackID: String) {}
 }
 protocol AudioSpectrumProviding: AnyObject {
     var spectrum: SpectrumStore { get }

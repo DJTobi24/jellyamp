@@ -122,6 +122,8 @@ final class AudioEnginePlayer: NSObject, PlayerEngine, ObservableObject, AudioSp
     private var prepared: (trackID: String, track: OpenedTrack)?
     /// The track being opened for `prepared`.
     private var preparingTrackID: String?
+    /// The track is due before it is open: how to start it as soon as it is.
+    private var startWhenPrepared: ((Result<OpenedTrack, PlaybackFailure>) -> Void)?
     private var prepareGeneration = 0
     /// Where a track that broke off for good can be picked up by `play()`.
     private var resumePosition: TimeInterval = 0
@@ -496,12 +498,23 @@ final class AudioEnginePlayer: NSObject, PlayerEngine, ObservableObject, AudioSp
         pendingPreviousPosition = previousPosition
         setCurrentTime(time)
         let plan = streamPlan(for: track)
-        if time == 0, let ready = takePrepared(for: track) {
-            MainActor.assumeIsolated {
-                finishStart(generation: generation, plan: plan, result: .success(ready), startOffset: 0,
-                            isNewTrack: isNewTrack, previousPosition: previousPosition)
+        if time == 0 {
+            let finish: (Result<OpenedTrack, PlaybackFailure>) -> Void = { [weak self] result in
+                MainActor.assumeIsolated {
+                    self?.finishStart(generation: generation, plan: plan, result: result, startOffset: 0,
+                                      isNewTrack: isNewTrack, previousPosition: previousPosition)
+                }
             }
-            return
+            if let ready = prepared, ready.trackID == track.id {
+                prepared = nil
+                finish(.success(ready.track))
+                return
+            }
+            if preparingTrackID == track.id {
+                startWhenPrepared = finish
+                return
+            }
+            discardPrepared()
         }
         Task { [weak self] in
             guard let self else { return }
@@ -802,16 +815,19 @@ final class AudioEnginePlayer: NSObject, PlayerEngine, ObservableObject, AudioSp
         let plan = streamPlan(for: next)
         Task { [weak self] in
             guard let self else { return }
-            let opened = try? await self.makeSource(plan: plan, startTime: 0).get()
-            await self.finishPrepare(of: next, opened, generation: generation)
+            let result = await self.makeSource(plan: plan, startTime: 0)
+            await self.finishPrepare(of: next, result, generation: generation)
         }
     }
 
     @MainActor
-    private func finishPrepare(of next: Track, _ opened: OpenedTrack?, generation: Int) {
-        guard prepareGeneration == generation else { opened?.source.stop(); return }
+    private func finishPrepare(of next: Track, _ result: Result<OpenedTrack, PlaybackFailure>, generation: Int) {
+        guard prepareGeneration == generation else { (try? result.get())?.source.stop(); return }
         preparingTrackID = nil
-        if let opened {
+        if let start = startWhenPrepared {
+            startWhenPrepared = nil
+            start(result)
+        } else if case .success(let opened) = result {
             prepared = (next.id, opened)
         } else {
             // The regular start tries once more and reports the reason.
@@ -819,17 +835,10 @@ final class AudioEnginePlayer: NSObject, PlayerEngine, ObservableObject, AudioSp
         }
     }
 
-    /// Hands out the prepared source if it is the one wanted; whatever else
-    /// was prepared is dropped.
-    private func takePrepared(for track: Track) -> OpenedTrack? {
-        guard let ready = prepared, ready.trackID == track.id else { discardPrepared(); return nil }
-        prepared = nil
-        return ready.track
-    }
-
     private func discardPrepared() {
         prepareGeneration += 1
         preparingTrackID = nil
+        startWhenPrepared = nil
         prepared?.track.source.stop()
         prepared = nil
     }
@@ -1151,8 +1160,13 @@ final class AudioEnginePlayer: NSObject, PlayerEngine, ObservableObject, AudioSp
                 return .success(OpenedTrack(source: source, plan: plan))
             }
             log.error("downloaded file is not playable, streaming instead")
+            // Only a format that iOS can decode means a damaged file.
+            if plan.request == .directPlay { DownloadStore.reportDamaged(trackID: track.id) }
             remotePlan.quality = AudioQualityInfo(track: track, request: plan.request, isDownloaded: false)
         }
+
+        // Offline mode is a promise not to use the network.
+        guard !settings.offlineModeEnabled else { return .failure(.serverUnreachable) }
 
         let headers = ["Authorization": session.authorizationHeader]
         let original = StreamURLBuilder.url(for: track.id, request: .directPlay, session: session)
@@ -1234,7 +1248,11 @@ final class AudioEnginePlayer: NSObject, PlayerEngine, ObservableObject, AudioSp
 
     private func activateSession() {
         guard !sessionActivated else { return }
-        do { try AVAudioSession.sharedInstance().setActive(true); sessionActivated = true }
+        let session = AVAudioSession.sharedInstance()
+        // Normally set at launch; without it the silent switch mutes the
+        // music, so make sure in case that failed.
+        if session.category != .playback { try? session.setCategory(.playback, mode: .default) }
+        do { try session.setActive(true); sessionActivated = true }
         catch { log.error("setActive failed: \(error.localizedDescription, privacy: .public)") }
     }
 
@@ -1306,13 +1324,13 @@ final class AudioEnginePlayer: NSObject, PlayerEngine, ObservableObject, AudioSp
     }
 
     private func publish(_ failure: PlaybackFailure, of track: Track) {
-        publish(state: .failed(trackID: track.id, message: failure.message), track: track)
-        stateModel?.failure = failure
+        publish(state: .failed(trackID: track.id, message: failure.message), track: track, failure: failure)
     }
 
-    private func publish(state newState: PlaybackState, track: Track?) {
+    private func publish(state newState: PlaybackState, track: Track?, failure: PlaybackFailure? = nil) {
         state = newState
-        if stateModel?.failure != nil { stateModel?.failure = nil }
+        // Before `errorMessage`, whose observers read it.
+        if stateModel?.failure != failure { stateModel?.failure = failure }
         stateModel?.currentTrack = track
         if case .playing = newState { stateModel?.isPlaying = true } else { stateModel?.isPlaying = false }
         if case .loading = newState { stateModel?.isLoading = true } else { stateModel?.isLoading = false }

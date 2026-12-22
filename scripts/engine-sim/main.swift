@@ -172,12 +172,15 @@ func ownSession(_ session: JellyfinSession) async -> SessionInfo? {
         let rig = Rig(session: session)
         SimWorld.shared.loadDelay = 0.4
         rig.player.load(queue: PlayQueue(tracks: [A(1.2), B(3), C(3)]))
-        await wait(1.4)   // A started at 0.4, is at ~1.0
+        await wait(0.2)
+        SimWorld.shared.loadDelay = 1.5   // B, opened ahead from ~0.5 on, is ready at ~2.0
+        await wait(1.0)   // A started at 0.4, is at ~0.8
         rig.player.skipToNext()
         check(rig.current == "B" && rig.model.isLoading, "B is loading")
-        await wait(1.2)   // A ran out at ~1.6 while B was loading
+        await wait(1.4)   // A ran out at ~1.6 while B was loading
         check(rig.current == "B" && rig.model.isPlaying, "B plays (not C)")
         check(rig.time > 0.3 && rig.time < 1.2, "B's own clock (\(rig.time))")
+        check(SimWorld.shared.opened.count <= 3, "the open under way was used, not repeated \(SimWorld.shared.opened)")
     }
 
     if scenario(4, "S4  crossfade overlaps both chains, then hands over") {
