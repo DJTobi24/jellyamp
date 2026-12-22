@@ -60,6 +60,8 @@ public struct JellyfinSession: Equatable, Sendable {
         }
         var request = URLRequest(url: components.url!)
         request.httpMethod = method
+        // A list read right after a change must show the change.
+        request.cachePolicy = .reloadIgnoringLocalCacheData
         request.setValue(authorizationHeader, forHTTPHeaderField: "Authorization")
         if let body {
             request.httpBody = body
