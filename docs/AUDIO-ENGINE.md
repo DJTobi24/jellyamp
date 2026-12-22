@@ -18,9 +18,11 @@ signature feature lives below the AVPlayer abstraction, so we own the graph
 | File | Role |
 |---|---|
 | `Services/Audio/AudioEnginePlayer.swift` | `PlayerEngine` implementation: queue, transport, crossfade state machine, loudness, reporting, engine recovery. Main thread. |
-| `Services/Audio/StreamingAudioSource.swift` | Progressive decoder: bytes → `AudioFileStream` → `AudioConverter` → PCM buffers scheduled on a player node. Own serial queue. |
+| `Services/Audio/StreamingAudioSource.swift` | One track: opens it, keeps about three seconds scheduled on a player node, reports running dry and the end. Own serial queue. |
+| `Services/Audio/NetworkPCMProducer.swift` | Decodes while downloading: `URLSession` → `AudioFileStream` → `AudioConverter` → PCM. |
+| `Services/Audio/PCMProducer.swift` | The producer protocol, and `FilePCMProducer`: files on disk through `AVAudioFile`. |
 | `Services/Audio/TrackSchedulerNode.swift` | One chain: `AVAudioPlayerNode` → `AVAudioUnitEQ`. |
-| `Services/Audio/StreamingAssetCache.swift` | Full-file download fallback when a remote file cannot be parsed progressively. |
+| `Services/Audio/StreamingAssetCache.swift` | Complete original files, the last resort for a track that can neither be decoded while streaming nor transcoded. |
 | `Services/Audio/SpectrumTap.swift` | Mixer tap + vDSP FFT for the visualizer. |
 | `Services/Audio/PlaybackSupport.swift` | `NetworkPathObserver`, `PlaybackReportSender`, `LoudnessService`. |
 | `Services/SystemMediaController.swift` | Lock screen / remote commands / interruptions, driven by `PlayerStateModel`. |
@@ -29,7 +31,7 @@ Decisions that do not need Apple frameworks live in `JellyampCore` and are
 unit-tested there: `PlayQueue`, `SweetFadePlanner`, `CrossfadeCurve`,
 `SleepTimer`, `TransportPolicy`, `TrackFailurePolicy`, `PlaybackReporter`,
 `PlaySessionLedger`, `PlaybackProfile`, `LoudnessLeveler`, `LoudnessCache`,
-`SilenceGate`, `SpectrumBands`, `SpectrumSmoother`, `WaveformReducer`,
+`SilenceGate`, `StreamFetchPlan`, `PlaybackFailure`, `SpectrumBands`, `SpectrumSmoother`, `WaveformReducer`,
 `DominantColor`, `AudioQualityInfo`.
 
 ## Node graph
@@ -48,30 +50,60 @@ incoming track. After the fade the roles swap.
 
 ## Streaming
 
-`StreamingAudioSource.make(url:startTime:duration:…)` opens a byte stream (HTTP
-or a local file), feeds it to `AudioFileStream`, decodes packets with
-`AudioConverter` into 8192-frame buffers in the engine format and keeps about
-three seconds scheduled ahead on the node. Playback starts after the header
-and a first few packets — no full download. The source reports its end once
-the bytes are exhausted and every scheduled buffer has played.
+`StreamingAudioSource.open(…)` returns either a source whose **first buffer
+of real audio is already decoded**, or a `PlaybackFailure`. A header that can
+be parsed proves nothing: publishing "playing" at that point is how a track
+used to "play" in silence.
 
-What is requested is decided on the main thread per track (`StreamPlan`):
+`NetworkPCMProducer` feeds `AudioFileStream` and decodes with
+`AudioConverter` into 8192-frame buffers in the engine format. Details that
+matter:
 
-1. **Downloaded** (`DownloadStore.localURL`): the local file. If it cannot be
-   opened the remote path is tried.
+- the decoder configuration stored in the file (*magic cookie*) is handed to
+  the converter; ALAC cannot be decoded without it;
+- `kAudioFileStreamProperty_FormatList` is tried before the plain data
+  format, otherwise HE-AAC plays at half its sample rate;
+- constant-size packets (WAV, AIFF) arrive without packet descriptions;
+- mono is mapped to both channels, more than two channels are mixed down;
+- a wrong container name is corrected by parsing again without the type hint;
+- the converter's input callback returns an error while bytes are still on
+  their way and `noErr` with zero packets only at the real end. The other way
+  round it would consider the stream finished at the first network hiccup.
+
+**Fetching** follows `StreamFetchPlan` (Core, unit-tested). An original file
+is read in 4 MiB ranges: the download rests while 8 MiB are buffered, and a
+dropped connection continues at its byte with growing pauses. A server that
+answers 200 to a range request is read through once. HTTP errors and web
+pages are recognised at the response and fail at once with their reason.
+
+**Seeking** in an original file parses the header first, asks
+`AudioFileStreamSeek` for the packet's offset (M4A, FLAC with a seek table,
+WAV), falls back to `size × time / duration`, and continues there with a
+range request.
+
+**Authentication** uses the `Authorization: MediaBrowser … Token="…"` header.
+Jellyfin 12 answers 401 to the old `?api_key=`; where only a URL can carry
+the token the name is `?ApiKey=`.
+
+What is requested is decided per track (`StreamPlan`), and `makeSource` goes
+down this list until something plays:
+
+1. **Downloaded** (`DownloadStore.localURL`): the local file.
 2. **Direct play** (`PlaybackProfile` says the codec is native and the bitrate
-   fits the cap for the current network): `/Items/{id}/File`. Seeking is a
-   ranged request at `size × time / duration`; `AudioFileStream` resyncs. If
-   the stream cannot be parsed, the file is downloaded once to
-   `Caches/audio/` and read locally.
-3. **Transcode** (codec not native — Vorbis, Opus, … — or bitrate above the
-   cap, or "always transcode on cellular"): `/Audio/{id}/stream.mp3` via
-   `StreamURLBuilder.progressiveURL` (the MP3 flavour of
-   `progressiveTranscodeURL`), a progressive MP3 at the cap (max
-   320 kbit/s). It is not byte-seekable: a seek re-requests with
-   `startTimeTicks` and the source reads that stream from its first byte.
-   (The HLS URL `StreamURLBuilder.url(for:request:)` builds is for AVPlayer;
-   the stream parser cannot read a playlist.)
+   fits the cap for the current network): `/Items/{id}/File`.
+3. **Transcode** (codec not native, bitrate above the cap, "always transcode
+   on cellular", or the original turned out to be undecodable while
+   streaming, e.g. ALAC with its index at the end): `/Audio/{id}/stream.mp3`,
+   a progressive MP3 at the cap (max 320 kbit/s). Not byte-seekable: a seek
+   re-requests with `startTimeTicks`. (The HLS URL
+   `StreamURLBuilder.url(for:request:)` builds is for AVPlayer; the stream
+   parser cannot read a playlist.)
+4. **The complete original** in `Caches/originals/`, when the server cannot
+   or may not transcode.
+
+Only "cannot be decoded" and server errors move down the list. Signed out,
+file gone or server unreachable would fail every way, so they are reported at
+once.
 
 The network type comes from `NetworkPathObserver` (`NWPathMonitor`): cellular
 *or* expensive (personal hotspot) paths use the cellular cap.
@@ -99,7 +131,15 @@ a 10 Hz ticker (clock, crossfade ramp, sleep timer, progress reports).
   3 s (`TransportPolicy`).
 - **Failures** (`TrackFailurePolicy`): a track that cannot be loaded is
   skipped; after three consecutive failures the engine stops on the failed
-  track and `play()` retries it.
+  track and `play()` retries it. A failure that concerns every track (signed
+  out, no audio output) stops at once. The reason is published as
+  `PlayerStateModel.failure`.
+- **Running dry**: a node without buffers keeps its clock running, so the
+  source reports it, the node is paused and `.loading` is published until
+  1.5 s are buffered again.
+- **A stream that breaks off** is not the end of the track. It is reopened
+  at its position once; if it breaks off again within ten seconds the engine
+  stops with the reason, and `play()` continues from there.
 
 ### Crossfade
 
@@ -209,21 +249,21 @@ Motion is requested, and is re-installed after engine restarts.
 - State machine: `scripts/engine-sim/run.sh` compiles the real
   `AudioEnginePlayer` against fake audio nodes on Linux and plays scenarios
   (queue end, seek while paused, skip races, crossfade, queue edits during a
-  fade, failures, sleep timers, engine restarts, loudness, transcodes,
-  reports). It proves control flow, not sound.
-- Anything audible — decode, scheduling, the fades themselves, AirPlay,
-  interruptions on real hardware — needs a device.
+  fade, failures, running dry, broken streams, sleep timers, engine restarts,
+  loudness, transcodes, reports). It proves control flow, not sound.
+- Decoding: `scripts/audio-probe/run.sh` (macOS; CI: `audio-probe.yml`) plays
+  every format through the real decoder and `AVAudioEngine` in offline
+  rendering, from a server that behaves like Jellyfin 12 and misbehaves on
+  request, and measures length and pitch of what comes out.
+  `JellyampTests/AudioFormatTests` does the decoding part on iOS.
+- What a listener hears — the fades themselves, AirPlay, interruptions on
+  real hardware — needs a device.
 
 ## Not yet
 
 - **Sample-accurate gapless.** Same-album joins are end-to-start with a new
   source on the same chain; there is a short gap while it opens. `GaplessPlan`
   and `SilenceTrimmer` (Core) are the pieces a pre-scheduled join would use.
-- **Seeking inside containers that need their header** (MP4/M4A, possibly
-  FLAC) by byte offset: the fresh stream parser may not sync mid-file; the
-  seek then fails and playback continues at the old position.
-- **Network drop mid-track** ends the source early and is treated as the end
-  of the track.
 - **Media-services reset** reuses the existing `AVAudioEngine` instance.
 - **AirPlay 2 buffered playback**: output goes through normal session
   routing.

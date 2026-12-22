@@ -25,6 +25,17 @@ var checks = 0
     }
 }
 
+/// The scenarios this process runs (SIM_SCENARIOS="1 5 9"); unset = all.
+/// run.sh spreads them over several processes: they mostly wait.
+let selected = ProcessInfo.processInfo.environment["SIM_SCENARIOS"]
+    .map { Set($0.split(separator: " ").compactMap { Int($0) }) }
+
+@MainActor func scenario(_ number: Int, _ title: String) -> Bool {
+    guard selected?.contains(number) ?? true else { return false }
+    print(title)
+    return true
+}
+
 @MainActor func wait(_ seconds: TimeInterval) async {
     try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
 }
@@ -115,8 +126,7 @@ func ownSession(_ session: JellyfinSession) async -> SessionInfo? {
     let C = { (d: TimeInterval) in track("C", d, slot: 2) }
     let D = { (d: TimeInterval) in track("D", d, slot: 3) }
 
-    print("S1  plays through a queue and goes idle at the end")
-    do {
+    if scenario(1, "S1  plays through a queue and goes idle at the end") {
         let rig = Rig(session: session)
         rig.player.load(queue: PlayQueue(tracks: [A(1.5), B(1.5)]))
         check(rig.model.isLoading, "loading is published before audio starts")
@@ -137,8 +147,7 @@ func ownSession(_ session: JellyfinSession) async -> SessionInfo? {
         check(rig.current == "C" && rig.model.isPlaying, "enqueue after the end starts the NEW track, not the old queue")
     }
 
-    print("S2  pause keeps the clock; seek while paused stays paused")
-    do {
+    if scenario(2, "S2  pause keeps the clock; seek while paused stays paused") {
         let rig = Rig(session: session)
         rig.player.load(queue: PlayQueue(tracks: [A(8)]))
         await wait(0.6)
@@ -159,8 +168,7 @@ func ownSession(_ session: JellyfinSession) async -> SessionInfo? {
         check(rig.current == "A" && rig.time <= 8, "seek past the end is clamped (\(rig.time))")
     }
 
-    print("S3  skip while the old track runs out during the load does not skip twice")
-    do {
+    if scenario(3, "S3  skip while the old track runs out during the load does not skip twice") {
         let rig = Rig(session: session)
         SimWorld.shared.loadDelay = 0.4
         rig.player.load(queue: PlayQueue(tracks: [A(1.2), B(3), C(3)]))
@@ -172,8 +180,7 @@ func ownSession(_ session: JellyfinSession) async -> SessionInfo? {
         check(rig.time > 0.3 && rig.time < 1.2, "B's own clock (\(rig.time))")
     }
 
-    print("S4  crossfade overlaps both chains, then hands over")
-    do {
+    if scenario(4, "S4  crossfade overlaps both chains, then hands over") {
         let rig = Rig(session: session, settings: settings(crossfade: 1))
         rig.player.load(queue: PlayQueue(tracks: [A(3), B(3)]))
         await wait(2.5)
@@ -188,8 +195,7 @@ func ownSession(_ session: JellyfinSession) async -> SessionInfo? {
         check(rig.model.upNext.isEmpty && rig.model.history.map(\.title) == ["A"], "queue advanced once")
     }
 
-    print("S5  consecutive album tracks join without crossfade")
-    do {
+    if scenario(5, "S5  consecutive album tracks join without crossfade") {
         let rig = Rig(session: session, settings: settings(crossfade: 1))
         rig.player.load(queue: PlayQueue(tracks: [track("A", 2, album: "x", index: 1, slot: 0), track("B", 2, album: "x", index: 2, slot: 1)]))
         await wait(1.6)
@@ -198,8 +204,7 @@ func ownSession(_ session: JellyfinSession) async -> SessionInfo? {
         check(rig.current == "B" && rig.model.isPlaying, "butt join into B")
     }
 
-    print("S6  a broken track is skipped; a dead server stops after three")
-    do {
+    if scenario(6, "S6  a broken track is skipped; a dead server stops after three") {
         let rig = Rig(session: session)
         SimWorld.shared.failing = [B(1).id]
         rig.player.load(queue: PlayQueue(tracks: [A(1), B(1), C(3)]))
@@ -218,8 +223,7 @@ func ownSession(_ session: JellyfinSession) async -> SessionInfo? {
         check(rig.current == "C" && rig.model.isPlaying && rig.model.errorMessage == nil, "play() retries once the server is back")
     }
 
-    print("S7  sleep timer: end of track, with crossfade on")
-    do {
+    if scenario(7, "S7  sleep timer: end of track, with crossfade on") {
         let rig = Rig(session: session, settings: settings(crossfade: 1))
         rig.player.load(queue: PlayQueue(tracks: [A(2.5), B(3)]))
         await wait(0.4)
@@ -239,8 +243,7 @@ func ownSession(_ session: JellyfinSession) async -> SessionInfo? {
         check(rig.current == "B" && rig.model.isPlaying && rig.time > 1.2, "play() continues with B (\(rig.time))")
     }
 
-    print("S8  sleep timer: timed, fades then pauses (resumable)")
-    do {
+    if scenario(8, "S8  sleep timer: timed, fades then pauses (resumable)") {
         let rig = Rig(session: session, settings: settings(sleepFade: 1))
         rig.player.load(queue: PlayQueue(tracks: [A(10)]))
         await wait(0.3)
@@ -258,8 +261,7 @@ func ownSession(_ session: JellyfinSession) async -> SessionInfo? {
         check(rig.model.isPlaying && rig.time > before + 0.3, "resumes where it faded out (\(rig.time))")
     }
 
-    print("S9  engine stopped by the system: route change while playing, interruption while paused")
-    do {
+    if scenario(9, "S9  engine stopped by the system: route change while playing, interruption while paused") {
         let rig = Rig(session: session)
         rig.player.load(queue: PlayQueue(tracks: [A(9)]))
         await wait(1.0)
@@ -280,8 +282,7 @@ func ownSession(_ session: JellyfinSession) async -> SessionInfo? {
         check(rig.time > heldAt + 0.2 && rig.time < heldAt + 1.0, "from the same position (\(rig.time) vs \(heldAt))")
     }
 
-    print("S10 queue edits during a crossfade")
-    do {
+    if scenario(10, "S10 queue edits during a crossfade") {
         let rig = Rig(session: session, settings: settings(crossfade: 1))
         rig.player.load(queue: PlayQueue(tracks: [A(3), B(3), C(3)]))
         await wait(2.4)
@@ -293,8 +294,7 @@ func ownSession(_ session: JellyfinSession) async -> SessionInfo? {
         check(rig.playingNodes == 1, "one node left")
     }
 
-    print("S11 skip during a crossfade completes the handover; pause freezes it")
-    do {
+    if scenario(11, "S11 skip during a crossfade completes the handover; pause freezes it") {
         let rig = Rig(session: session, settings: settings(crossfade: 1))
         rig.player.load(queue: PlayQueue(tracks: [A(3), B(4), C(3)]))
         await wait(2.4)
@@ -315,8 +315,7 @@ func ownSession(_ session: JellyfinSession) async -> SessionInfo? {
         check(second.current == "B" && second.model.isPlaying, "fade completes after resuming")
     }
 
-    print("S12 previous: restart after 3 s, else previous track; repeat one")
-    do {
+    if scenario(12, "S12 previous: restart after 3 s, else previous track; repeat one") {
         let rig = Rig(session: session)
         rig.player.load(queue: PlayQueue(tracks: [A(9), B(9)], startAt: 1))
         await wait(0.5)
@@ -341,8 +340,7 @@ func ownSession(_ session: JellyfinSession) async -> SessionInfo? {
         check(repeatRig.model.isShuffled, "shuffle published")
     }
 
-    print("S13 seek while a new track is still loading")
-    do {
+    if scenario(13, "S13 seek while a new track is still loading") {
         let rig = Rig(session: session)
         rig.player.load(queue: PlayQueue(tracks: [A(9)]))
         await wait(0.6)
@@ -355,8 +353,7 @@ func ownSession(_ session: JellyfinSession) async -> SessionInfo? {
         check(rig.playingNodes == 1, "A is gone")
     }
 
-    print("S14 loudness: measured fallback, shared album gain, peak-safe boost")
-    do {
+    if scenario(14, "S14 loudness: measured fallback, shared album gain, peak-safe boost") {
         func playingVolume(_ rig: Rig) -> Float { rig.engine.playerNodes.first(where: \.isPlaying)?.volume ?? -1 }
         func boost(_ rig: Rig) -> Float { rig.engine.nodes.compactMap { ($0 as? AVAudioUnitEQ)?.globalGain }.max() ?? -1 }
         let loudA = A(1.2), quietB = B(4)
@@ -391,8 +388,7 @@ func ownSession(_ session: JellyfinSession) async -> SessionInfo? {
         check(boost(quiet) == 0 && playingVolume(quiet) == 1, "turning leveling off applies to the playing track")
     }
 
-    print("S15 visualizer tap follows the engine")
-    do {
+    if scenario(15, "S15 visualizer tap follows the engine") {
         let rig = Rig(session: session)
         rig.player.retainSpectrum()   // before the engine runs: deferred
         rig.player.load(queue: PlayQueue(tracks: [A(5)]))
@@ -406,8 +402,7 @@ func ownSession(_ session: JellyfinSession) async -> SessionInfo? {
         check(rig.model.isPlaying, "retain/release does not disturb playback")
     }
 
-    print("S16 a codec the device cannot stream is transcoded progressively, seeks by time")
-    do {
+    if scenario(16, "S16 a codec the device cannot stream is transcoded progressively, seeks by time") {
         let rig = Rig(session: session)
         let vorbis = track("V", 9, slot: 3, codec: "vorbis")
         rig.player.load(queue: PlayQueue(tracks: [vorbis]))
@@ -420,8 +415,7 @@ func ownSession(_ session: JellyfinSession) async -> SessionInfo? {
         check(rig.time > 5.2 && rig.time < 5.9 && rig.model.isPlaying, "clock continues from 5 s (\(rig.time))")
     }
 
-    if liveReports {
-        print("S17 reports reach Jellyfin: one play per track, seeks and pauses included")
+    if liveReports, scenario(17, "S17 reports reach Jellyfin: one play per track, seeks and pauses included") {
         let rig = Rig(session: session)
         let a = A(2.5), b = B(1.5)
         let beforeA = await playCount(a.id, session: session)
@@ -454,8 +448,7 @@ func ownSession(_ session: JellyfinSession) async -> SessionInfo? {
         check(ended?.NowPlayingItem == nil, "session closed with a stop report")
     }
 
-    print("S18 shutdown (sign-out, expired session) silences the engine at once")
-    do {
+    if scenario(18, "S18 shutdown (sign-out, expired session) silences the engine at once") {
         let rig = Rig(session: session, settings: settings(crossfade: 2))
         rig.player.load(queue: PlayQueue(tracks: [A(3), B(3), C(3)]))
         rig.player.startSleepTimer(duration: 600)
@@ -478,8 +471,7 @@ func ownSession(_ session: JellyfinSession) async -> SessionInfo? {
         }
     }
 
-    print("S19 signed out: stops on the chosen track with the reason, does not run through the queue")
-    do {
+    if scenario(19, "S19 signed out: stops on the chosen track with the reason, does not run through the queue") {
         let rig = Rig(session: session)
         let tracks = [A(5), B(5), C(5)]
         SimWorld.shared.failing = Set(tracks.map(\.id))
@@ -494,8 +486,7 @@ func ownSession(_ session: JellyfinSession) async -> SessionInfo? {
         check(rig.current == "A" && rig.model.isPlaying && rig.model.errorMessage == nil, "play() tries again and clears the error")
     }
 
-    print("S20 an original that cannot be decoded is transcoded, and from then on right away")
-    do {
+    if scenario(20, "S20 an original that cannot be decoded is transcoded, and from then on right away") {
         let rig = Rig(session: session)
         let odd = track("Odd", 6, slot: 0, codec: "flac")
         SimWorld.shared.undecodable = [odd.id]
@@ -508,8 +499,7 @@ func ownSession(_ session: JellyfinSession) async -> SessionInfo? {
         check(SimWorld.shared.opened.last == "\(odd.id)@3" && rig.time > 2.9, "seeks in the transcode by time (\(rig.time))")
     }
 
-    print("S21 running dry shows loading, holds the clock and continues")
-    do {
+    if scenario(21, "S21 running dry shows loading, holds the clock and continues") {
         let rig = Rig(session: session)
         rig.player.load(queue: PlayQueue(tracks: [A(8)]))
         await wait(0.8)
@@ -533,8 +523,7 @@ func ownSession(_ session: JellyfinSession) async -> SessionInfo? {
         check(!rig.model.isPlaying && rig.playingNodes == 0, "paused by the user while dry stays paused")
     }
 
-    print("S22 a stream that breaks off is resumed, not taken for the end of the track")
-    do {
+    if scenario(22, "S22 a stream that breaks off is resumed, not taken for the end of the track") {
         let rig = Rig(session: session)
         rig.player.load(queue: PlayQueue(tracks: [A(20), B(5)]))
         await wait(0.5)
@@ -550,6 +539,69 @@ func ownSession(_ session: JellyfinSession) async -> SessionInfo? {
         rig.player.play()
         await wait(0.5)
         check(rig.current == "A" && rig.model.isPlaying && rig.time >= stoppedAt, "play() picks it up there (\(stoppedAt) → \(rig.time))")
+    }
+
+    if scenario(23, "S23 a stream that breaks off and cannot be reopened stops with the reason, never loads for ever") {
+        let rig = Rig(session: session)
+        let a = A(20)
+        rig.player.load(queue: PlayQueue(tracks: [a, B(5)]))
+        await wait(0.6)
+        SimWorld.shared.failing = [a.id]
+        SimWorld.shared.reasons = [a.id: .serverUnreachable]
+        let brokeAt = rig.time
+        SimWorld.shared.sources.last!.simulateInterruption(.serverUnreachable)
+        await wait(0.5)
+        check(rig.current == "A" && !rig.model.isLoading && !rig.model.isPlaying, "stays on A, neither loading nor playing")
+        check(rig.model.failure == .serverUnreachable, "says why")
+        SimWorld.shared.failing = []
+        rig.player.play()
+        await wait(0.4)
+        check(rig.current == "A" && rig.model.isPlaying && rig.time >= brokeAt, "play() continues at \(brokeAt) (\(rig.time))")
+        rig.player.shutdown()
+    }
+
+    if scenario(24, "S24 the output changes twice in a row: playback comes back") {
+        let rig = Rig(session: session)
+        rig.player.load(queue: PlayQueue(tracks: [A(20)]))
+        await wait(0.5)
+        rig.engine.simulateConfigurationChange()
+        await wait(0.3)
+        rig.engine.simulateConfigurationChange()
+        await wait(1.8)
+        check(rig.engine.isRunning && rig.playingNodes == 1 && rig.model.isPlaying, "engine and node run again")
+        rig.player.shutdown()
+    }
+
+    if scenario(25, "S25 the next track is opened ahead and follows without loading") {
+        let rig = Rig(session: session)
+        let a = track("A", 2, album: "x", index: 1, slot: 0), b = track("B", 3, album: "x", index: 2, slot: 1)
+        let c = track("C", 3, slot: 2)
+        rig.player.load(queue: PlayQueue(tracks: [a, b]))
+        await wait(0.8)
+        check(SimWorld.shared.opened == ["\(a.id)@0", "\(b.id)@0"], "B is open while A plays")
+        SimWorld.shared.loadDelay = 1
+        await wait(1.6)
+        check(rig.current == "B" && rig.model.isPlaying && rig.time > 0.2, "B follows at once although loading now takes 1 s (\(rig.time))")
+        check(SimWorld.shared.opened.count == 2, "B was opened only once")
+        SimWorld.shared.loadDelay = 0
+        rig.player.load(queue: PlayQueue(tracks: [a, b]))
+        await wait(0.5)
+        rig.player.playNext([c])
+        await wait(0.5)
+        check(SimWorld.shared.opened.last == "\(c.id)@0", "a track put in front is opened instead")
+        await wait(1.4)
+        check(rig.current == "C" && rig.model.isPlaying, "and played")
+        rig.player.shutdown()
+    }
+
+    if scenario(26, "S26 the incoming track of a crossfade breaks off") {
+        let rig = Rig(session: session, settings: settings(crossfade: 1.5))
+        rig.player.load(queue: PlayQueue(tracks: [A(3), B(20)]))
+        await wait(2)
+        SimWorld.shared.sources.last!.simulateInterruption(.serverUnreachable)
+        await wait(2)
+        check(rig.current == "B" && rig.model.isPlaying && rig.playingNodes == 1, "B is reopened after the fade and plays")
+        rig.player.shutdown()
     }
 
     print("\n\(checks - failures)/\(checks) checks passed")

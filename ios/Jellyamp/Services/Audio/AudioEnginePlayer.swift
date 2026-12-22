@@ -29,6 +29,8 @@ final class AudioEnginePlayer: NSObject, PlayerEngine, ObservableObject, AudioSp
         var generation = 0
         /// The source has run dry; the node is paused until there is audio.
         var isStarving = false
+        /// How the source ended, once it has.
+        var end: StreamingAudioSource.End?
         var player: AVAudioPlayerNode { scheduler.player }
         init(engine: AVAudioEngine) {
             scheduler = TrackSchedulerNode()
@@ -111,11 +113,16 @@ final class AudioEnginePlayer: NSObject, PlayerEngine, ObservableObject, AudioSp
     /// to a seek within it), and where the previous track had got to.
     private var pendingIsNewTrack = false
     private var pendingPreviousPosition: TimeInterval = 0
-    /// The active chain drained while a seek was loading.
-    private var activeEndedWhilePending = false
     private var lastEngineRecovery: TimeInterval = 0
+    private var engineRecoveryScheduled = false
     /// When a track was last restarted because its stream broke off.
     private var lastStreamRecovery: TimeInterval = 0
+    /// The next track, opened before the current one ends (no crossfade), so
+    /// that it follows without a pause for loading.
+    private var prepared: (trackID: String, track: OpenedTrack)?
+    /// The track being opened for `prepared`.
+    private var preparingTrackID: String?
+    private var prepareGeneration = 0
     /// Where a track that broke off for good can be picked up by `play()`.
     private var resumePosition: TimeInterval = 0
     /// Tracks whose original file this device cannot decode: asked for as a
@@ -489,6 +496,13 @@ final class AudioEnginePlayer: NSObject, PlayerEngine, ObservableObject, AudioSp
         pendingPreviousPosition = previousPosition
         setCurrentTime(time)
         let plan = streamPlan(for: track)
+        if time == 0, let ready = takePrepared(for: track) {
+            MainActor.assumeIsolated {
+                finishStart(generation: generation, plan: plan, result: .success(ready), startOffset: 0,
+                            isNewTrack: isNewTrack, previousPosition: previousPosition)
+            }
+            return
+        }
         Task { [weak self] in
             guard let self else { return }
             let result = await self.makeSource(plan: plan, startTime: time)
@@ -517,7 +531,6 @@ final class AudioEnginePlayer: NSObject, PlayerEngine, ObservableObject, AudioSp
         resumePosition = 0
         if plan.request != planned.request { needsTranscode.insert(track.id) }
         failurePolicy.recordSuccess()
-        activeEndedWhilePending = false
         // A seek while paused stays paused: the buffers are scheduled and the
         // node starts with the next play().
         play(track, source: source, on: active, startOffset: startOffset, startNode: intendsToPlay)
@@ -588,10 +601,25 @@ final class AudioEnginePlayer: NSObject, PlayerEngine, ObservableObject, AudioSp
             return
         }
         setCurrentTime(active.lastPosition)
-        if activeEndedWhilePending {
-            activeEndedWhilePending = false
+        guard let end = active.end else { return }
+        if case .interrupted = end, track.duration - active.lastPosition > 3 {
+            stopHere(failure, in: track, at: active.lastPosition)
+        } else {
             trackFinished()
         }
+    }
+
+    /// The current track cannot go on: keep it, its position and the queue,
+    /// say why, and let `play()` try again from here.
+    private func stopHere(_ failure: PlaybackFailure, in track: Track, at position: TimeInterval) {
+        active.source?.stop()
+        active.player.stop()
+        active.source = nil
+        active.isStarving = false
+        intendsToPlay = false
+        resumePosition = position
+        report(reporter.stopped(at: position))
+        publish(failure, of: track)
     }
 
     /// Attaches a source to a chain and (normally) starts the node.
@@ -602,6 +630,7 @@ final class AudioEnginePlayer: NSObject, PlayerEngine, ObservableObject, AudioSp
         chain.startOffset = startOffset
         chain.lastPosition = startOffset
         chain.isStarving = false
+        chain.end = nil
         let generation = chain.generation + 1
         chain.generation = generation
         chain.player.stop()
@@ -645,7 +674,10 @@ final class AudioEnginePlayer: NSObject, PlayerEngine, ObservableObject, AudioSp
     }
 
     private func chainFinished(_ chain: Chain, generation: Int, _ end: StreamingAudioSource.End) {
-        guard chain.generation == generation, chain === active else { return }
+        guard chain.generation == generation else { return }
+        chain.end = end
+        // The incoming track of a crossfade: `finishCrossfade` picks it up.
+        guard chain === active else { return }
         if case .interrupted(let failure) = end, transition != .crossfading, !startPending,
            recoverFromBrokenStream(failure) { return }
         if transition == .crossfading {
@@ -656,7 +688,6 @@ final class AudioEnginePlayer: NSObject, PlayerEngine, ObservableObject, AudioSp
         if startPending {
             // A new start or seek is loading and will replace this chain.
             // Advancing the queue here as well would skip a track.
-            activeEndedWhilePending = true
             return
         }
         trackFinished()
@@ -676,13 +707,7 @@ final class AudioEnginePlayer: NSObject, PlayerEngine, ObservableObject, AudioSp
             restartCurrentTrack(at: position)
             return true
         }
-        active.source?.stop()
-        active.player.stop()
-        active.source = nil
-        active.isStarving = false
-        intendsToPlay = false
-        resumePosition = position
-        publish(failure, of: track)
+        stopHere(failure, in: track, at: position)
         return true
     }
 
@@ -719,6 +744,7 @@ final class AudioEnginePlayer: NSObject, PlayerEngine, ObservableObject, AudioSp
         let position = currentTime
         intendsToPlay = false
         _ = bumpStartGeneration()   // a start that is still loading must not begin after the stop
+        discardPrepared()
         active.source?.stop()
         idle.source?.stop()
         active.player.stop()
@@ -757,9 +783,55 @@ final class AudioEnginePlayer: NSObject, PlayerEngine, ObservableObject, AudioSp
               next.id != failedIncomingTrackID else { return }
         let remaining = duration - position
         let overlap = fadePlanner.decision(outgoing: current, incoming: next, trailingSilence: 0, isManualSkip: false).overlap
-        if overlap > 0, remaining <= overlap {
-            beginCrossfade(to: next, overlap: overlap)
+        if overlap > 0 {
+            if remaining <= overlap { beginCrossfade(to: next, overlap: overlap) }
+        } else if remaining <= Self.prepareAhead {
+            prepare(next)
         }
+    }
+
+    // MARK: - The next track, opened ahead
+
+    private static let prepareAhead: TimeInterval = 10
+
+    private func prepare(_ next: Track) {
+        guard preparingTrackID != next.id, prepared?.trackID != next.id else { return }
+        discardPrepared()
+        preparingTrackID = next.id
+        let generation = prepareGeneration
+        let plan = streamPlan(for: next)
+        Task { [weak self] in
+            guard let self else { return }
+            let opened = try? await self.makeSource(plan: plan, startTime: 0).get()
+            await self.finishPrepare(of: next, opened, generation: generation)
+        }
+    }
+
+    @MainActor
+    private func finishPrepare(of next: Track, _ opened: OpenedTrack?, generation: Int) {
+        guard prepareGeneration == generation else { opened?.source.stop(); return }
+        preparingTrackID = nil
+        if let opened {
+            prepared = (next.id, opened)
+        } else {
+            // The regular start tries once more and reports the reason.
+            failedIncomingTrackID = next.id
+        }
+    }
+
+    /// Hands out the prepared source if it is the one wanted; whatever else
+    /// was prepared is dropped.
+    private func takePrepared(for track: Track) -> OpenedTrack? {
+        guard let ready = prepared, ready.trackID == track.id else { discardPrepared(); return nil }
+        prepared = nil
+        return ready.track
+    }
+
+    private func discardPrepared() {
+        prepareGeneration += 1
+        preparingTrackID = nil
+        prepared?.track.source.stop()
+        prepared = nil
     }
 
     private func beginCrossfade(to next: Track, overlap: TimeInterval) {
@@ -804,6 +876,7 @@ final class AudioEnginePlayer: NSObject, PlayerEngine, ObservableObject, AudioSp
         chain.startOffset = 0
         chain.lastPosition = 0
         chain.isStarving = false
+        chain.end = nil
         let generation = chain.generation + 1
         chain.generation = generation
         chain.player.stop()
@@ -863,6 +936,7 @@ final class AudioEnginePlayer: NSObject, PlayerEngine, ObservableObject, AudioSp
         report(reporter.trackStarted(id: next.id, at: 0, previousPosition: outgoingPosition))
         requestLoudness()
         log.info("crossfade complete → \"\(next.title, privacy: .public)\"")
+        if let end = active.end { chainFinished(active, generation: active.generation, end) }
     }
 
     private func cancelTransition() {
@@ -913,8 +987,20 @@ final class AudioEnginePlayer: NSObject, PlayerEngine, ObservableObject, AudioSp
         // against the new one when the engine starts again.
         spectrumTap.remove(from: engine.mainMixerNode)
         let now = monotonicNow
-        guard now - lastEngineRecovery > 1 else { return }   // never loop on a flapping route
         guard queue.currentTrack != nil, active.source != nil, !startPending else { return }
+        guard now - lastEngineRecovery > 1 else {
+            // Never loop on a flapping route — but look again when it has
+            // settled, or playback stays silent (Bluetooth connecting changes
+            // the output twice in a row).
+            if !engineRecoveryScheduled {
+                engineRecoveryScheduled = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.1) { [weak self] in
+                    self?.engineRecoveryScheduled = false
+                    self?.recoverFromEngineStop(reason: "route settled")
+                }
+            }
+            return
+        }
         lastEngineRecovery = now
         log.info("engine stopped (\(reason, privacy: .public)) — rebuilding at \(self.currentTime, privacy: .public)s")
         restartCurrentTrack(at: currentTime)
@@ -1124,7 +1210,6 @@ final class AudioEnginePlayer: NSObject, PlayerEngine, ObservableObject, AudioSp
         // Whatever was loading is now stale and will be discarded.
         startPending = false
         pendingIsNewTrack = false
-        activeEndedWhilePending = false
         return startGeneration
     }
 
